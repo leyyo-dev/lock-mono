@@ -19,11 +19,11 @@ pod) still writes after the next holder started, and the lease is measured with 
 every pod.
 
 **What Leyyo offers.** `@leyyo/lock`: a lease on a key, measured by the clock of the store, with a
-fence that rises with every holder, and a renewal loop for long work, on SQL, document stores or
-Redis.
+fence that rises with every holder, and a renewal loop for long work, on any entity store (the
+system records of `@leyyo/entity-records`) or Redis.
 
 ```ts
-locks.use(sqlLockStore('main'));
+locks.use(recordsLockStore({ store: 'main' }));
 
 await locks.withLock('relay:outbox', async (lease) => {
   for (const batch of await outbox.pending()) {
@@ -43,10 +43,9 @@ await locks.withLock('relay:outbox', async (lease) => {
 
 **Why it is shaped this way.** A lock alone cannot stop a paused holder from writing: only the
 resource can, by the fence. The store's clock, not the pod's, ends a lease, so a pod with a fast
-clock never takes a key early. A document store has no clock to read, so it measures how long a
-version stayed unchanged on the watching pod's monotonic clock, which only depends on how fast
-clocks run.
+clock never takes a key early. On the system records the store's clock is the entity store's own
+(the database's, MongoDB's, Couchbase's, ...), so SQL and document databases follow one rule.
 
 **lock-u37** lock-t3, lock-t4, lock-t7, lock-t8, lock-t10, lock-t12, lock-t19, lock-t21, lock-t23, lock-t24
-**lock-e38** lock-t32 — a holder that died: the next pod takes its key at most two leases after its last renewal on a document store
+**lock-e38** lock-t7, lock-t41 — a holder that died: the next pod takes its key once the lease passed by the store's clock, on SQL and document databases alike
 **lock-d39** lock-t25 — trusting the lock without the fence: work that lost its lock still ran; withLock throws LockLostError, and only a fenced write keeps it from landing

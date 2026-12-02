@@ -24,8 +24,7 @@
   "workspaces": [
     "workspaces/base",
     "workspaces/testing",
-    "workspaces/sql",
-    "workspaces/document",
+    "workspaces/records",
     "workspaces/cache"
   ],
   "engines": {

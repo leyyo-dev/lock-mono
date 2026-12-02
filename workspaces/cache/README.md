@@ -67,7 +67,7 @@ loss only frees the key early. The fence covers that moment: the next holder's f
 time of the server, so it is above the fence of the holder that lost the lock, and a resource that
 keeps the highest fence it saw refuses the old holder's writes. The old holder learns it at its
 next renewal (`LockLostError`). Locks that must outlive a restart of their store, or a server
-whose clock may go back, belong in `@leyyo/lock-sql`.
+whose clock may go back, belong in `@leyyo/lock-records`.
 
 Developer errors: `leyyo.lock.cache.not-found`, `leyyo.lock.cache.wrong-kind`,
 `leyyo.lock.cache.unsupported-driver` (memory and Memcached run no scripts),

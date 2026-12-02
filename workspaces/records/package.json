@@ -1,12 +1,12 @@
 {
-  "name": "@leyyo/lock-sql",
+  "name": "@leyyo/lock-records",
   "version": "0.1.0",
-  "description": "The SQL store of Leyyo locks: a lease per key in a table of a connection of @leyyo/sql, measured by the database clock",
+  "description": "The store of Leyyo locks on the system records of @leyyo/entity-records: a lease per key in one collection of any entity store, taken by revision, measured by the store's clock",
   "keywords": [
     "leyyo",
     "lock",
-    "sql",
-    "database",
+    "records",
+    "store",
     "experimental",
     "typescript",
     "x-be-component",
@@ -19,7 +19,7 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/leyyo-dev/lock-mono.git",
-    "directory": "workspaces/sql"
+    "directory": "workspaces/records"
   },
   "license": "ISC",
   "author": {
@@ -56,18 +56,27 @@
     "x:type": "tsc --noEmit"
   },
   "peerDependencies": {
-    "@leyyo/core": "^2.0.136",
-    "@leyyo/lock": "^0.1.0",
-    "@leyyo/sql": "^2.0.32"
+    "@leyyo/core": "^2.0.140",
+    "@leyyo/entity": "^2.0.61",
+    "@leyyo/entity-records": "^2.0.0",
+    "@leyyo/lock": "^0.1.0"
   },
   "devDependencies": {
-    "@leyyo/core": "^2.0.136",
+    "@leyyo/core": "^2.0.140",
+    "@leyyo/document": "^2.0.31",
+    "@leyyo/document-couchbase": "^2.0.15",
+    "@leyyo/document-mongodb": "^2.0.17",
+    "@leyyo/entity": "^2.0.61",
+    "@leyyo/entity-couchbase": "^2.0.24",
+    "@leyyo/entity-mongodb": "^2.0.24",
+    "@leyyo/entity-mysql": "^2.0.23",
+    "@leyyo/entity-postgres": "^2.0.23",
+    "@leyyo/entity-records": "^2.0.0",
     "@leyyo/lock": "*",
     "@leyyo/lock-testing": "*",
-    "@leyyo/sql": "^2.0.32",
-    "@leyyo/sql-mysql": "^2.0.19",
-    "@leyyo/sql-postgres": "^2.0.22",
-    "@leyyo/sql-sqlite": "^2.0.19",
+    "@leyyo/sql": "^2.0.33",
+    "@leyyo/sql-mysql": "^2.0.20",
+    "@leyyo/sql-postgres": "^2.0.23",
     "@leyyo/test": "^2.0.32"
   }
 }

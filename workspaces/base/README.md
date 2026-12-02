@@ -29,19 +29,21 @@ Stability: experimental — 0.x, no stability promise yet.
 
 A lock on a key that many pods share: a lease that ends by itself, a fence token that rises with
 every holder, and a renewal loop for long work. The application attaches the store that holds the
-locks (`@leyyo/lock-sql`, `@leyyo/lock-document`, `@leyyo/lock-cache`).
+locks: `@leyyo/lock-records` on the system records of any entity store (PostgreSQL, MySQL, SQL
+Server, Oracle, MongoDB, Couchbase, Cosmos DB, Firestore, DynamoDB), or `@leyyo/lock-cache` on
+Redis.
 
 ```bash
-npm install @leyyo/core @leyyo/lock @leyyo/lock-sql
+npm install @leyyo/core @leyyo/lock @leyyo/lock-records @leyyo/entity @leyyo/entity-records
 ```
 
 ## Use
 
 ```ts
 import { locks } from '@leyyo/lock';
-import { sqlLockStore } from '@leyyo/lock-sql';
+import { recordsLockStore } from '@leyyo/lock-records';
 
-locks.use(sqlLockStore('main')); // once, in the setup of the application
+locks.use(recordsLockStore({ store: 'main' })); // once, in the setup of the application
 
 // Takes the lock, renews it while the work runs, frees it afterwards.
 await locks.withLock(
@@ -92,9 +94,9 @@ from writing.
 
 ## Clocks
 
-A lease is measured by the clock of the store (the database, Redis), never by the clock of the pod
-that asked, so pods whose clocks differ agree on when a lease ended. A document store has no clock
-a client can read: it measures how long a version stayed unchanged (`@leyyo/lock-document`).
+A lease is measured by the clock of the store (the database through `now()` of
+`@leyyo/entity-records`, Redis), never by the clock of the pod that asked, so pods whose clocks
+differ agree on when a lease ended.
 This process also counts the lease on its own monotonic clock, from the moment it sent the
 acquire, so it gives up a lease before the store does.
 

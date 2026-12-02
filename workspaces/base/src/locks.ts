@@ -50,7 +50,7 @@ export type StopRenewal = () => void;
 
 /**
  * Locks of the process: a lease on a key, with a fence token, held in the store the application
- * attaches: `locks.use(sqlLockStore('main'))`, then `locks.withLock('invoice:42', work)`.
+ * attaches: `locks.use(recordsLockStore({ store: 'main' }))`, then `locks.withLock('invoice:42', work)`.
  */
 export interface Locks {
   /** Whether a store is attached. */
@@ -407,7 +407,7 @@ class LocksImpl implements Locks {
         {
           key: typeof key === 'string' ? key.slice(0, 64) : typeof key,
           length: typeof key === 'string' ? key.length : undefined,
-          hint: 'Keys are the primary key of the SQL store, whose index takes 191 characters on MySQL.',
+          hint: "Keys are the record keys of the stores; 191 characters fit every primary key and index, MySQL's utf8mb4 ones too.",
           fix: "Name the thing the lock guards, short: 'invoice:42', 'relay:outbox'; hash a long one.",
         },
       );
@@ -434,7 +434,7 @@ class LocksImpl implements Locks {
   private _noStore(): DeveloperError {
     return new DeveloperError('leyyo.lock.no-store', 'Locks have no store', {
       hint: 'Locks are held in a store the application attaches, so every pod asks the same one.',
-      fix: "import { sqlLockStore } from '@leyyo/lock-sql';\nlocks.use(sqlLockStore('main'));\nIn a test: locks.use(memoryLockStore()) of @leyyo/lock-testing.",
+      fix: "import { recordsLockStore } from '@leyyo/lock-records';\nlocks.use(recordsLockStore({ store: 'main' }));\nIn a test: locks.use(memoryLockStore()) of @leyyo/lock-testing.",
     });
   }
 }
