@@ -1,0 +1,130 @@
+<!-- prettier-ignore-start -->
+<!-- banner:start -->
+```text
+░██                    ░██
+░██                    ░██
+░██ ░███████  ░███████ ░██    ░██
+░██░██    ░██░██    ░██░██   ░██
+░██░██    ░██░██       ░███████
+░██░██    ░██░██    ░██░██   ░██
+░██ ░███████  ░███████ ░██    ░██
+```
+<!-- banner:end -->
+<!-- prettier-ignore-end -->
+
+🟩 leyyo
+🟩 lock
+🟩 lease
+🟩 fence
+🟩 experimental
+
+🟦 typescript
+
+🟥 x-be-component
+🟥 x-mr-child
+
+Stability: experimental — 0.x, no stability promise yet.
+
+# @leyyo/lock
+
+A lock on a key that many pods share: a lease that ends by itself, a fence token that rises with
+every holder, and a renewal loop for long work. The application attaches the store that holds the
+locks (`@leyyo/lock-sql`, `@leyyo/lock-document`, `@leyyo/lock-cache`).
+
+```bash
+npm install @leyyo/core @leyyo/lock @leyyo/lock-sql
+```
+
+## Use
+
+```ts
+import { locks } from '@leyyo/lock';
+import { sqlLockStore } from '@leyyo/lock-sql';
+
+locks.use(sqlLockStore('main')); // once, in the setup of the application
+
+// Takes the lock, renews it while the work runs, frees it afterwards.
+await locks.withLock(
+  'relay:outbox',
+  async (lease) => {
+    for (const batch of await outbox.pending()) {
+      if (lease.signal.aborted) return; // the lock was lost: stop
+      await sink.write(batch, { fence: lease.fence }); // the sink keeps the highest fence it saw
+    }
+  },
+  { leaseMs: 30_000, waitMs: 0 },
+);
+```
+
+By hand:
+
+```ts
+const lease = await locks.acquire('invoice:42', { leaseMs: 10_000, waitMs: 2_000 });
+try {
+  await locks.check(lease); // still mine?
+  await invoices.close('42', { fence: lease.fence });
+  await locks.renew(lease); // 10 s more, counted by the store's clock
+} finally {
+  await locks.release(lease);
+}
+const maybe = await locks.tryAcquire('invoice:42'); // undefined when another holder has it
+```
+
+| Method                              | What it does                                                                    |
+| ----------------------------------- | ------------------------------------------------------------------------------- |
+| `acquire(key, { leaseMs, waitMs })` | the lease; waits up to `waitMs` (0 by default), else `LockHeldError`            |
+| `tryAcquire(key, { leaseMs })`      | the lease, or `undefined` when the key is held                                  |
+| `renew(lease, leaseMs?)`            | holds it `leaseMs` longer from now; `LockLostError` when it was lost            |
+| `release(lease)`                    | frees it; `LockLostError` when another holder took it since                     |
+| `check(lease)`                      | `LockLostError` unless the store still names this fence as the holder           |
+| `keepAlive(lease, everyMs?)`        | renews every third of the lease until released; aborts `lease.signal` when lost |
+| `withLock(key, work, options)`      | acquire, keepAlive, work, release                                               |
+
+## The fence
+
+A lease can end while its holder still works: a long pause of the garbage collector, a network
+split, a pod that froze. Then another holder takes the key, and two of them write. Every acquire
+gives the key a new **fence**, above every fence it had before, also after a release; `renew`,
+`release` and `check` with an old fence fail. The work hands `lease.fence` to what it writes, and
+the resource refuses a fence below the highest it took (a `WHERE fence < $1` on the row, a
+conditional write, a version header). The lock decides who works; the fence keeps a stale holder
+from writing.
+
+## Clocks
+
+A lease is measured by the clock of the store (the database, Redis), never by the clock of the pod
+that asked, so pods whose clocks differ agree on when a lease ended. A document store has no clock
+a client can read: it measures how long a version stayed unchanged (`@leyyo/lock-document`).
+This process also counts the lease on its own monotonic clock, from the moment it sent the
+acquire, so it gives up a lease before the store does.
+
+## Errors
+
+| Error                 | When                                                                   |
+| --------------------- | ---------------------------------------------------------------------- |
+| `LockHeldError` (423) | another holder kept the key for the whole wait; params `key`, `waitMs` |
+| `LockLostError` (409) | the lease ended or another holder took the key; params `key`, `fence`  |
+
+Developer errors: `leyyo.lock.no-store`, `leyyo.lock.store-set`, `leyyo.lock.invalid-key` (a key is
+1 to 191 characters), `leyyo.lock.invalid-time`, `leyyo.lock.foreign-lease`.
+
+## Config and settings
+
+| Key                               | Default                   | What it does                                          |
+| --------------------------------- | ------------------------- | ----------------------------------------------------- |
+| `LOCK_SCHEMA_ON_START`            | `SCHEMA_ON_START` of core | makes the table or collection at the start            |
+| `leyyo.lock.LockSettings.leaseMs` | `30000`                   | the lease when `acquire` is given none                |
+| `leyyo.lock.LockSettings.retryMs` | `100`                     | the wait between two tries of an `acquire` that waits |
+
+The step `lock` of `leyyo run core.schema` makes the table or collection of the store;
+`LockHost` opens the store when the application gets ready and stops the renewal loops at shutdown.
+
+## Tests
+
+`memoryLockStore()` and `fakeLockClock()` of `@leyyo/lock-testing`:
+
+```ts
+const clock = fakeLockClock();
+locks.use(memoryLockStore({ clock }));
+clock.advance(31_000); // every lease of 30 s ended
+```

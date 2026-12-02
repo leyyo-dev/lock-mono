@@ -1,0 +1,6 @@
+{
+  "leyyo.lock.error": {
+    "LockHeldError": "The lock {{key}} is held by another holder",
+    "LockLostError": "The lock {{key}} is no longer held by fence {{fence}}"
+  }
+}
