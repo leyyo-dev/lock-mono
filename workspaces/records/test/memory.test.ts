@@ -1,11 +1,11 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterEach, beforeAll, beforeEach, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { config } from '@leyyo/core';
+import { config, SchemaConfig } from '@leyyo/core';
 import { testTool } from '@leyyo/core/testing';
 import { entityStores, type EntityStore } from '@leyyo/entity';
 import { MemoryEntityStore } from '@leyyo/entity/testing';
-import { locks } from '@leyyo/lock';
+import { LockSchemaConfig, locks } from '@leyyo/lock';
 import { lockStoreSuite } from '@leyyo/lock-testing/suite';
 import {
   recordsLockStore,
@@ -164,5 +164,29 @@ describe('the records lock store', () => {
     assert.equal(first, 1);
     assert.equal(second, 2);
     locks.stop();
+  });
+
+  test('[lock-t46] LOCK_SCHEMA_ON_START false keeps open from making the collection in development and test; unset falls back to SCHEMA_ON_START', async () => {
+    const entity = MemoryEntityStore.create('lock-strict').strictSchema(true).attach();
+    await entity.connect();
+    const store = recordsLockStore({ store: 'lock-strict' });
+    const missing = 'leyyo.entity.records.missing-collection';
+    try {
+      // A test run makes the schema at start by default; the package's own false wins.
+      config.$testSet(SchemaConfig, {});
+      config.$testSet(LockSchemaConfig, { onStart: false });
+      assert.equal(await testTool.rejectionCodeOf(store.open()), missing);
+      assert.equal((await store.records.collection.inspect())?.hasCollection, false);
+      // Unset: SCHEMA_ON_START decides, off first, then the default of a test run.
+      config.$testSet(LockSchemaConfig, {});
+      config.$testSet(SchemaConfig, { onStart: false });
+      assert.equal(await testTool.rejectionCodeOf(store.open()), missing);
+      config.$testSet(SchemaConfig, {});
+      await store.open();
+      assert.equal((await store.records.collection.inspect())?.hasCollection, true);
+    } finally {
+      config.$testSet(SchemaConfig, {});
+      config.$testSet(LockSchemaConfig, {});
+    }
   });
 });
