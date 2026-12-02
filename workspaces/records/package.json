@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/lock-records",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "The store of Leyyo locks on the system records of @leyyo/entity-records: a lease per key in one collection of any entity store, taken by revision, measured by the store's clock",
   "keywords": [
     "leyyo",
@@ -56,13 +56,13 @@
     "x:type": "tsc --noEmit"
   },
   "peerDependencies": {
-    "@leyyo/core": "^2.0.140",
+    "@leyyo/core": "^2.0.141",
     "@leyyo/entity": "^2.0.61",
     "@leyyo/entity-records": "^2.0.5",
     "@leyyo/lock": "^0.1.0"
   },
   "devDependencies": {
-    "@leyyo/core": "^2.0.140",
+    "@leyyo/core": "^2.0.141",
     "@leyyo/document": "^2.0.31",
     "@leyyo/document-couchbase": "^2.0.15",
     "@leyyo/document-mongodb": "^2.0.17",
