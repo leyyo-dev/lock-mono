@@ -8,7 +8,9 @@ import { FQN } from './namespace.ts';
 @Settings(FQN)
 export class LockSettings {
   /** How long a lease holds when `acquire` is given no `leaseMs`, in milliseconds. */
-  @Field('leyyo.core.Integer') leaseMs = 30_000;
+  @Field('leyyo.core.Integer')
+  leaseMs = 30_000;
   /** The wait between two tries of an `acquire` that waits for a held key, in milliseconds. */
-  @Field('leyyo.core.Integer') retryMs = 100;
+  @Field('leyyo.core.Integer')
+  retryMs = 100;
 }
