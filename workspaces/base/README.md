@@ -96,7 +96,7 @@ from writing.
 
 A lease is measured by the clock of the store (the database through `now()` of
 `@leyyo/entity-records`, Redis), never by the clock of the pod that asked, so pods whose clocks
-differ agree on when a lease ended.
+differ agree on when a lease ended (lock-t41, lock-t7).
 This process also counts the lease on its own monotonic clock, from the moment it sent the
 acquire, so it gives up a lease before the store does.
 

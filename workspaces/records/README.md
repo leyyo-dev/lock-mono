@@ -93,7 +93,7 @@ stays after a release, so the next fence is above every fence the key had.
 - **Races.** Every change is a write at the revision read; of many pods only one writes, and the
   others read the key again (three times at most) or give up.
 - **Times** come from `now()` of the collection, the store's clock, never from the pod's: two pods
-  whose clocks differ agree on when a lease ended. The record layer keeps the offset to the store's
+  whose clocks differ agree on when a lease ended (lock-t41). The record layer keeps the offset to the store's
   clock for `clockRefreshMs` (10 s), so a lock costs no extra round trip for the time.
 - **Stores without a clock.** ClickHouse has none, and `open()` stops with
   `leyyo.entity.store.no-capability`. DynamoDB has no server time to read: its clock is the pod's,
