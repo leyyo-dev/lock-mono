@@ -22,7 +22,7 @@
 
 Locks of the Leyyo platform: a lease on a key with a fence token, renewed while long work runs, held in a store the application attaches
 
-Workspaces (each versions on its own; all experimental, 0.x):
+Workspaces (each versions on its own; base and testing stable, the stores experimental drivers):
 
 - `workspaces/base`: `@leyyo/lock`, the base package: `locks`, the store contract, the errors (`x-be-component`).
 - `workspaces/testing`: `@leyyo/lock-testing`, the memory store, the fake clock and the shared store

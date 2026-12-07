@@ -25,10 +25,12 @@ A lease on a key that many pods share: one holder at a time, a lease that ends b
 | `workspaces/records` | `@leyyo/lock-records` | the collection `lock.leases` (`leyyo_lock_leases`) on any entity store, by revision       |
 | `workspaces/cache`   | `@leyyo/lock-cache`   | Redis `SET NX PX` and scripts, on a connection of `@leyyo/cache`                          |
 
-Every package is `experimental` (0.x). The application attaches its store and names it:
-`recordsLockStore({ store: 'billing' })` names an entity store, `cacheLockStore('main')` a Redis
-connection, by name, token or the connection itself (`g:prv.6.3`); this repository is no data source
-area (`dsr` does not apply), so it has no driver config classes of its own.
+`@leyyo/lock` and `@leyyo/lock-testing` are stable (2.0.x, the user, 2026-12-07: a package that is
+no driver is stable); the stores are experimental drivers (0.x). The application attaches its store
+and names it: `recordsLockStore({ store: 'billing' })` names an entity store,
+`cacheLockStore('main')` a Redis connection, by name, token or the connection itself
+(`g:prv.6.3`); this repository is no data source area (`dsr` does not apply), so it has no driver
+config classes of its own.
 
 `@leyyo/lock-sql` and `@leyyo/lock-document` (0.1.0, on Verdaccio only, released and replaced on
 2026-12-02) are deleted: nothing outside this repository depended on them, so they get no
