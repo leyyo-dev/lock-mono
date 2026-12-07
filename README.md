@@ -28,7 +28,7 @@ Workspaces (each versions on its own; base and testing stable, the stores experi
 - `workspaces/testing`: `@leyyo/lock-testing`, the memory store, the fake clock and the shared store
   tests on Vitest, a dev dependency of tests only (`x-be-component`).
 - `workspaces/records`: `@leyyo/lock-records`, the store on the system records of
-  `@leyyo/entity-records`, on any entity store (`x-be-component`).
+  `@leyyo/record`, on any record store (`x-be-component`).
 - `workspaces/cache`: `@leyyo/lock-cache`, the store on a Redis connection of `@leyyo/cache` (`x-be-component`).
 
 The design is in [docs/design.md](docs/design.md), the use cases in [docs/use-cases.md](docs/use-cases.md).

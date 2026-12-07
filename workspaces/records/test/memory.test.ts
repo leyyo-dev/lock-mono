@@ -3,8 +3,8 @@ import { afterEach, beforeAll, beforeEach, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { config, SchemaConfig } from '@leyyo/core';
 import { testTool } from '@leyyo/core/testing';
-import { entityStores, type EntityStore } from '@leyyo/entity';
-import { MemoryEntityStore } from '@leyyo/entity/testing';
+import { recordStores, type RecordStore } from '@leyyo/record';
+import { MemoryRecordStore } from '@leyyo/record/testing';
 import { LockSchemaConfig, locks } from '@leyyo/lock';
 import { lockStoreSuite } from '@leyyo/lock-testing/suite';
 import {
@@ -26,21 +26,21 @@ function fakeClock(): { now: () => number; advance: (ms: number) => void } {
   };
 }
 
-/** A connected memory entity store of its own, on `clock` when given. */
-async function memoryEntityStore(clock?: () => number): Promise<EntityStore> {
+/** A connected memory record store of its own, on `clock` when given. */
+async function memoryRecordStore(clock?: () => number): Promise<RecordStore> {
   count++;
-  const setup = MemoryEntityStore.create(`lock-${String(count)}`);
+  const setup = MemoryRecordStore.create(`lock-${String(count)}`);
   const entity = (clock === undefined ? setup : setup.clock(clock)).attach();
   await entity.connect();
   return entity;
 }
 
-/** A records store, its schema made and opened, on a new memory entity store. */
+/** A records store, its schema made and opened, on a new memory record store. */
 async function memoryStore(
   options: RecordsLockStoreOptions = {},
   clock?: () => number,
 ): Promise<RecordsLockStore> {
-  const entity = await memoryEntityStore(clock);
+  const entity = await memoryRecordStore(clock);
   const store = recordsLockStore({ store: entity.name, ...options });
   await store.applySchema();
   await store.open();
@@ -55,10 +55,10 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
-  entityStores.$testReset();
+  recordStores.$testReset();
 });
 
-describe('on the memory entity store', () => {
+describe('on the memory record store', () => {
   // On the store's clock, faked, so leases end without waiting.
   lockStoreSuite('records on memory', async () => {
     const clock = fakeClock();
@@ -79,7 +79,7 @@ describe('the records lock store', () => {
     locks.$testReset();
   });
 
-  test('[lock-t40] keeps a lease per key in lock.leases of the entity store, and the last fence after a release', async () => {
+  test('[lock-t40] keeps a lease per key in lock.leases of the record store, and the last fence after a release', async () => {
     const clock = fakeClock();
     const store = await memoryStore({ clockRefreshMs: 0 }, clock.now);
     assert.equal(store.name, `records:lock-${String(count)}`);
@@ -123,7 +123,7 @@ describe('the records lock store', () => {
   });
 
   test('[lock-t43] the schema step lock plans and makes the collection, again without harm', async () => {
-    const entity = await memoryEntityStore();
+    const entity = await memoryRecordStore();
     const store = recordsLockStore({ store: entity.name });
     locks.use(store);
     assert.deepEqual(await locks.planSchema(), ['collection leyyo_lock_leases']);
@@ -133,24 +133,24 @@ describe('the records lock store', () => {
     assert.equal(await store.acquire('a', 1000), 1);
   });
 
-  test('[lock-t44] opening it without the entity store, or on a store without a clock, is a developer error', async () => {
+  test('[lock-t44] opening it without the record store, or on a store without a clock, is a developer error', async () => {
     assert.equal(
       await testTool.rejectionCodeOf(recordsLockStore({ store: 'missing' }).open()),
-      'leyyo.entity.store.not-found',
+      'leyyo.record.store.not-found',
     );
-    const entity = await memoryEntityStore();
+    const entity = await memoryRecordStore();
     // A store that gives no clock, as ClickHouse.
     Object.defineProperty(entity, 'recordCapabilities', {
       get: () => ({ claimDue: 'fallback', expire: 'fallback', clock: 'none' }),
     });
     assert.equal(
       await testTool.rejectionCodeOf(recordsLockStore({ store: entity.name }).open()),
-      'leyyo.entity.store.no-capability',
+      'leyyo.record.store.no-capability',
     );
   });
 
   test('[lock-t45] locks runs on it: withLock hands each holder a higher fence', async () => {
-    const entity = await memoryEntityStore();
+    const entity = await memoryRecordStore();
     const store = recordsLockStore({ store: entity.name });
     await store.applySchema();
     locks.use(store);
@@ -167,10 +167,10 @@ describe('the records lock store', () => {
   });
 
   test('[lock-t46] LOCK_SCHEMA_ON_START false keeps open from making the collection in development and test; unset falls back to SCHEMA_ON_START', async () => {
-    const entity = MemoryEntityStore.create('lock-strict').strictSchema(true).attach();
+    const entity = MemoryRecordStore.create('lock-strict').strictSchema(true).attach();
     await entity.connect();
     const store = recordsLockStore({ store: 'lock-strict' });
-    const missing = 'leyyo.entity.records.missing-collection';
+    const missing = 'leyyo.record.missing-collection';
     try {
       // A test run makes the schema at start by default; the package's own false wins.
       config.$testSet(SchemaConfig, {});

@@ -35,20 +35,20 @@ Stability: experimental — 0.x, no stability promise yet.
 
 # @leyyo/lock-records
 
-The store of `@leyyo/lock` on the system records of `@leyyo/entity-records`: one record per key in
-one collection of an entity store, so locks run on every database the entity stores run on
+The store of `@leyyo/lock` on the system records of `@leyyo/record`: one record per key in
+one collection of a record store, so locks run on every database the record stores run on
 (PostgreSQL, MySQL, SQL Server, Oracle, MongoDB, Couchbase, Cosmos DB, Firestore, DynamoDB)
 without a driver of their own.
 
 ```bash
-npm install @leyyo/lock @leyyo/lock-records @leyyo/entity @leyyo/entity-records
+npm install @leyyo/lock @leyyo/lock-records @leyyo/record
 ```
 
 ```ts
 import { locks } from '@leyyo/lock';
 import { recordsLockStore } from '@leyyo/lock-records';
 
-locks.use(recordsLockStore({ store: 'main' })); // the entity store, by name
+locks.use(recordsLockStore({ store: 'main' })); // the record store, by name
 ```
 
 ## Schema
@@ -57,7 +57,7 @@ The collection is in two schema steps of `@leyyo/core`, and making it twice is h
 (`ensure()` leaves what exists):
 
 - **`records.lock.{store}`** (`records.lock.main` for the store `main`), which
-  `RecordCollection.define` of `@leyyo/entity-records` registers when the store is made;
+  `RecordCollection.define` of `@leyyo/record` registers when the store is made;
 - **`lock`**, the step of `@leyyo/lock`: `store.applySchema()`.
 
 Deploy with plain `leyyo run core.schema` (a deploy Job or an init container): it runs every step,
@@ -70,7 +70,7 @@ that never attached one does not. At the start (`LockHost`, when the application
   collection before its check; `LOCK_SCHEMA_ON_START=false` keeps both from making it
   (lock-t46).
 - **In staging and production** `open()` checks that the collection exists and stops the start
-  with the developer error `leyyo.entity.records.missing-collection` until the schema step has
+  with the developer error `leyyo.record.missing-collection` until the schema step has
   run, instead of failing at the first `acquire`.
 
 `store.applySchema()` makes it at once, for a script of your own.
@@ -78,13 +78,13 @@ that never attached one does not. At the start (`LockHost`, when the application
 ## What it keeps
 
 The collection `lock.leases`, written `leyyo_lock_leases` (the prefix is `LEYYO_TABLE_PREFIX` of
-`@leyyo/entity-records`). A record's key is the lock key, its body `{ fence, heldUntil }`: the
+`@leyyo/record`). A record's key is the lock key, its body `{ fence, heldUntil }`: the
 fence of the last holder and when its lease ends by the store's clock, `0` once released. The record
 stays after a release, so the next fence is above every fence the key had.
 
 | `LockStore` | On the records                                                                                                                       |
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `open()`    | `start()`: finds the entity store; makes the collection in development and test, checks it exists; checks that the store has a clock |
+| `open()`    | `start()`: finds the record store; makes the collection in development and test, checks it exists; checks that the store has a clock |
 | `acquire`   | `insertIfAbsent` with fence 1; a free or ended lease is taken by `update` at its revision                                            |
 | `renew`     | `update` at the revision, while the fence matches and the lease has not ended                                                        |
 | `release`   | `update` to `heldUntil: 0` at the revision while the fence matches; again `true` once freed                                          |
@@ -96,19 +96,19 @@ stays after a release, so the next fence is above every fence the key had.
   whose clocks differ agree on when a lease ended (lock-t41). The record layer keeps the offset to the store's
   clock for `clockRefreshMs` (10 s), so a lock costs no extra round trip for the time.
 - **Stores without a clock.** ClickHouse has none, and `open()` stops with
-  `leyyo.entity.store.no-capability`. DynamoDB has no server time to read: its clock is the pod's,
+  `leyyo.record.store.no-capability`. DynamoDB has no server time to read: its clock is the pod's,
   so on DynamoDB the pods need synchronized clocks (NTP) and leases longer than their skew.
 
 ## Options
 
 | Option           | Default | What                                                                                  |
 | ---------------- | ------- | ------------------------------------------------------------------------------------- |
-| `store`          | `main`  | the entity store the leases live in, by name; the store's `name` is `records:{store}` |
+| `store`          | `main`  | the record store the leases live in, by name; the store's `name` is `records:{store}` |
 | `clockRefreshMs` | `10000` | how long the offset to the store's clock is used; `0` reads it every time             |
 
-Developer errors are those of `@leyyo/entity-records` and `@leyyo/entity`:
-`leyyo.entity.store.not-found`, `leyyo.entity.store.no-capability`,
-`leyyo.entity.records.invalid-name`.
+Developer errors are those of `@leyyo/record`:
+`leyyo.record.store.not-found`, `leyyo.record.store.no-capability`,
+`leyyo.record.invalid-name`.
 
 ## Testing
 

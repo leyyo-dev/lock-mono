@@ -29,12 +29,12 @@ Stability: stable — follows semantic versioning from 1.0.
 
 A lock on a key that many pods share: a lease that ends by itself, a fence token that rises with
 every holder, and a renewal loop for long work. The application attaches the store that holds the
-locks: `@leyyo/lock-records` on the system records of any entity store (PostgreSQL, MySQL, SQL
+locks: `@leyyo/lock-records` on the system records of any record store (PostgreSQL, MySQL, SQL
 Server, Oracle, MongoDB, Couchbase, Cosmos DB, Firestore, DynamoDB), or `@leyyo/lock-cache` on
 Redis.
 
 ```bash
-npm install @leyyo/core @leyyo/lock @leyyo/lock-records @leyyo/entity @leyyo/entity-records
+npm install @leyyo/core @leyyo/lock @leyyo/lock-records @leyyo/entity @leyyo/record
 ```
 
 ## Use
@@ -95,7 +95,7 @@ from writing.
 ## Clocks
 
 A lease is measured by the clock of the store (the database through `now()` of
-`@leyyo/entity-records`, Redis), never by the clock of the pod that asked, so pods whose clocks
+`@leyyo/record`, Redis), never by the clock of the pod that asked, so pods whose clocks
 differ agree on when a lease ended (lock-t41, lock-t7).
 This process also counts the lease on its own monotonic clock, from the moment it sent the
 acquire, so it gives up a lease before the store does.
@@ -126,7 +126,7 @@ may not); `LockHost` opens the store when the application gets ready and stops t
 at shutdown. Opening the records store checks that its collection exists (and makes it first where
 `LOCK_SCHEMA_ON_START`, else `SCHEMA_ON_START`, else on in `development` and `test`, says so): in
 staging and production a service started before the
-schema step stops there with the developer error `leyyo.entity.records.missing-collection`.
+schema step stops there with the developer error `leyyo.record.missing-collection`.
 
 ## Tests
 

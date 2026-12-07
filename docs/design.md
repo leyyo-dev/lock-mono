@@ -22,12 +22,12 @@ A lease on a key that many pods share: one holder at a time, a lease that ends b
 | -------------------- | --------------------- | ----------------------------------------------------------------------------------------- |
 | `workspaces/base`    | `@leyyo/lock`         | `locks` (acquire, renew, release, check, keepAlive, withLock), the store contract, errors |
 | `workspaces/testing` | `@leyyo/lock-testing` | the memory store and the fake clock; `lockStoreSuite` under `/suite` (Vitest)             |
-| `workspaces/records` | `@leyyo/lock-records` | the collection `lock.leases` (`leyyo_lock_leases`) on any entity store, by revision       |
+| `workspaces/records` | `@leyyo/lock-records` | the collection `lock.leases` (`leyyo_lock_leases`) on any record store, by revision       |
 | `workspaces/cache`   | `@leyyo/lock-cache`   | Redis `SET NX PX` and scripts, on a connection of `@leyyo/cache`                          |
 
 `@leyyo/lock` and `@leyyo/lock-testing` are stable (2.0.x, the user, 2026-12-07: a package that is
 no driver is stable); the stores are experimental drivers (0.x). The application attaches its store
-and names it: `recordsLockStore({ store: 'billing' })` names an entity store,
+and names it: `recordsLockStore({ store: 'billing' })` names a record store,
 `cacheLockStore('main')` a Redis connection, by name, token or the connection itself
 (`g:prv.6.3`); this repository is no data source area (`dsr` does not apply), so it has no driver
 config classes of its own.
@@ -61,7 +61,7 @@ extends ConflictError` (409) when the lease ended or another holder took the key
   kind (`err`); the key and the fence are params. Mistakes of the caller are `DeveloperError`s.
 - **Release of a lost lock throws.** Work done under the lease may have overlapped with the next
   holder's, and the caller must know; `withLock` keeps the work's own error when the work threw.
-- **Keys.** 1 to 191 characters: within the key column of every entity store (MySQL's is
+- **Keys.** 1 to 191 characters: within the key column of every record store (MySQL's is
   `VARCHAR(250)` of utf8mb4) and of every index.
 - **Settings and config.** `LockSettings.leaseMs` (30 s) and `retryMs` (100 ms), changeable while
   the application runs; `LOCK_SCHEMA_ON_START` (on-demand config) for the schema at start, as
@@ -77,7 +77,7 @@ a minute still agree on when a lease ended.
 
 | Store   | Clock                                                                                     |
 | ------- | ----------------------------------------------------------------------------------------- |
-| Records | `now()` of the record layer: the entity store's clock (the capability table of section 5) |
+| Records | `now()` of the record layer: the record store's clock (the capability table of section 5) |
 | Redis   | `PX` of the key; the fence also counts `TIME`                                             |
 | Memory  | `Date.now`, or a fake clock                                                               |
 
@@ -102,16 +102,16 @@ release so the fence of its key only rises, and every call reads one key.
   lease has not ended. **release**: `update` to `heldUntil: 0` while the fence matches, also after
   the lease ended when nobody took the key; a second release of the same fence answers `true`
   (the old SQL store's answer). **holder**: the fence while `heldUntil` is after `now()`.
-- **Clock.** `open()` calls `need('clock')` of the entity store, since a collection without a TTL
+- **Clock.** `open()` calls `need('clock')` of the record store, since a collection without a TTL
   or claims is not checked for it by the layer. The clock per adapter:
 
-  | Entity store                          | Clock                                                                          |
+  | Record store                          | Clock                                                                          |
   | ------------------------------------- | ------------------------------------------------------------------------------ |
   | PostgreSQL, MySQL, SQL Server, Oracle | native: the database's                                                         |
   | MongoDB, Couchbase, Cosmos DB         | native: `hello.localTime`, `NOW_MILLIS()`, `GetCurrentTimestamp()`             |
   | Firestore                             | fallback: the server time of a write                                           |
   | DynamoDB                              | fallback: the process clock; the pods need NTP and leases longer than the skew |
-  | ClickHouse                            | none: `open()` stops with `leyyo.entity.store.no-capability`                   |
+  | ClickHouse                            | none: `open()` stops with `leyyo.record.store.no-capability`                   |
 
   This ends the document store's own exception: it had no clock to read and watched how long a
   version stayed unchanged on the watching pod's monotonic clock, so a dead holder's key waited up
@@ -137,7 +137,7 @@ when the server's clock goes back across a restart; such locks belong in the rec
 ## 7. Not done
 
 - Metrics (`lock_acquired_total` by result, hold time) and hooks: none yet.
-- The records store has run on the memory entity store, PostgreSQL, MySQL, MongoDB and Couchbase;
+- The records store has run on the memory record store, PostgreSQL, MySQL, MongoDB and Couchbase;
   SQL Server, Oracle, Cosmos DB, Firestore and DynamoDB give the same calls through their entity
   adapters, not run here. SQLite has no entity adapter.
 - Redis Cluster: mapped, not run.
@@ -149,7 +149,7 @@ when the server's clock goes back across a restart; such locks belong in the rec
 `@leyyo/lock-sql` and `@leyyo/lock-document` were two drivers of the same lease, one per kind of
 database, each with its own clock rule (the database's in a statement, or a watched version on the
 pod's monotonic clock), and the SQL one with a dialect per database. The record layer gives both
-in one: writes by revision on every entity store, the store's clock where the adapter has one.
+in one: writes by revision on every record store, the store's clock where the adapter has one.
 They were on Verdaccio as 0.1.0 only, released the same day, and no other repository used them, so
 they were deleted rather than deprecated; their tests lock-t28 to lock-t34 went with them (the
 shared suite and lock-t40 to lock-t45 cover the records store). A separate workspace

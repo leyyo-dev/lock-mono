@@ -19,8 +19,8 @@ pod) still writes after the next holder started, and the lease is measured with 
 every pod.
 
 **What Leyyo offers.** `@leyyo/lock`: a lease on a key, measured by the clock of the store, with a
-fence that rises with every holder, and a renewal loop for long work, on any entity store (the
-system records of `@leyyo/entity-records`) or Redis.
+fence that rises with every holder, and a renewal loop for long work, on any record store (the
+system records of `@leyyo/record`) or Redis.
 
 ```ts
 locks.use(recordsLockStore({ store: 'main' }));
@@ -43,7 +43,7 @@ await locks.withLock('relay:outbox', async (lease) => {
 
 **Why it is shaped this way.** A lock alone cannot stop a paused holder from writing: only the
 resource can, by the fence. The store's clock, not the pod's, ends a lease, so a pod with a fast
-clock never takes a key early. On the system records the store's clock is the entity store's own
+clock never takes a key early. On the system records the store's clock is the record store's own
 (the database's, MongoDB's, Couchbase's, ...), so SQL and document databases follow one rule.
 
 **lock-u37** lock-t3, lock-t4, lock-t7, lock-t8, lock-t10, lock-t12, lock-t19, lock-t21, lock-t23, lock-t24

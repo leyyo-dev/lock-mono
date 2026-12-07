@@ -1,6 +1,10 @@
 import { config } from '@leyyo/core';
-import type { StoreValue } from '@leyyo/entity';
-import { RecordCollection, RecordConflictError, type SystemRecord } from '@leyyo/entity-records';
+import {
+  RecordCollection,
+  RecordConflictError,
+  type StoreValue,
+  type SystemRecord,
+} from '@leyyo/record';
 import { LockSchemaConfig, type LockStore } from '@leyyo/lock';
 
 /** The namespace of the collection: the table is `{prefix}lock_leases`. */
@@ -21,7 +25,7 @@ export interface LockLeaseBody extends StoreValue {
 
 /** Options of `recordsLockStore`. */
 export interface RecordsLockStoreOptions {
-  /** The entity store the leases live in, by name; `main` when left out. */
+  /** The record store the leases live in, by name; `main` when left out. */
   readonly store?: string;
   /**
    * How long the offset to the store's clock is used before it is read again, in milliseconds
@@ -31,8 +35,8 @@ export interface RecordsLockStoreOptions {
 }
 
 /**
- * The store of locks on the system records of `@leyyo/entity-records`: the collection
- * `lock.leases` (`leyyo_lock_leases`) on any entity store, one record per key.
+ * The store of locks on the system records of `@leyyo/record`: the collection
+ * `lock.leases` (`leyyo_lock_leases`) on any record store, one record per key.
  */
 export interface RecordsLockStore extends LockStore {
   /** The record collection, for a schema plan or a look at the leases. */
@@ -72,13 +76,13 @@ class RecordsLockStoreImpl implements RecordsLockStore {
   }
 
   /**
-   * Finds the entity store and checks that it has a clock: the collection has no TTL or claims,
+   * Finds the record store and checks that it has a clock: the collection has no TTL or claims,
    * so the record layer would not ask for it on its own. `start()` of the collection makes it where
    * `LOCK_SCHEMA_ON_START`, else `SCHEMA_ON_START` (`schemaSteps.isOnStart` of `@leyyo/core`), says
    * so (development and test) and checks that it exists, so in staging and production the start
    * stops until `leyyo run core.schema` made it.
-   * @throws {DeveloperError} `leyyo.entity.records.missing-collection`,
-   * `leyyo.entity.store.not-found`, `leyyo.entity.store.no-capability`.
+   * @throws {DeveloperError} `leyyo.record.missing-collection`,
+   * `leyyo.record.store.not-found`, `leyyo.record.store.no-capability`.
    */
   async open(): Promise<void> {
     await this.records.start();
@@ -168,11 +172,11 @@ class RecordsLockStoreImpl implements RecordsLockStore {
 }
 
 /**
- * A new store of locks on the system records of an entity store:
+ * A new store of locks on the system records of a record store:
  * `locks.use(recordsLockStore({ store: 'main' }))`. The schema steps `lock` and
  * `records.lock.{store}` of `@leyyo/core` make its collection (`leyyo run core.schema`); in
  * development and test the start does.
- * @throws {DeveloperError} `leyyo.entity.records.invalid-name` for a configured table prefix that
+ * @throws {DeveloperError} `leyyo.record.invalid-name` for a configured table prefix that
  * makes the name too long (at the first use).
  */
 export function recordsLockStore(options: RecordsLockStoreOptions = {}): RecordsLockStore {
