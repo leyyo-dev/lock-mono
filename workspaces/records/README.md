@@ -77,7 +77,7 @@ that never attached one does not. At the start (`LockHost`, when the application
 
 ## What it keeps
 
-The collection `lock.leases`, written `leyyo_lock_leases` (the prefix is `LEYYO_TABLE_PREFIX` of
+The collection `lock.leases`, written `leyyo_lock_leases` (the prefix is `RECORD_TABLE_PREFIX` of
 `@leyyo/record`). A record's key is the lock key, its body `{ fence, heldUntil }`: the
 fence of the last holder and when its lease ends by the store's clock, `0` once released. The record
 stays after a release, so the next fence is above every fence the key had.
