@@ -148,6 +148,37 @@ describe('acquire', () => {
     assert.equal((await locks.tryAcquire('a'))?.fence, 2);
   });
 
+  test('[lock-t62] a retry that runs out of the wait after a held answer throws LockHeldError, not 503', async () => {
+    const { store } = attach();
+    const gate = Promise.withResolvers<undefined>();
+    const acquireFence = store.acquire.bind(store);
+    const acquire = vi
+      .spyOn(store, 'acquire')
+      .mockResolvedValueOnce(undefined)
+      .mockImplementationOnce(async (...args) => {
+        await gate.promise;
+        return acquireFence(...args);
+      });
+    onTestFinished(() => {
+      gate.resolve(undefined);
+      acquire.mockRestore();
+    });
+    // The first call answers "held"; the retry after retryMs (100) has about 15 ms and stalls.
+    const error = await locks.acquire('a', { leaseMs: 60_000, waitMs: 115 }).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    assert.ok(error instanceof LockHeldError);
+    assert.equal(error.params['key'], 'a');
+    gate.resolve(undefined);
+    // The stalled retry took fence 1 afterwards; it is freed, never handed out.
+    await testTool.until(
+      async () =>
+        acquire.mock.settledResults[1]?.type === 'fulfilled' &&
+        (await store.holder('a')) === undefined,
+    );
+  });
+
   test('[lock-t17] throws LockHeldError with the key when the wait passes', async () => {
     attach();
     await locks.acquire('a', { leaseMs: 5000 });
@@ -262,6 +293,38 @@ describe('a stale holder', () => {
       await vi.advanceTimersByTimeAsync(1);
       vi.useRealTimers();
       renew.mockRestore();
+    }
+  });
+
+  test('[lock-t63] a renewal the store confirms after the lease ended here frees its fence', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const { store } = attach();
+    const lease = await locks.acquire('a', { leaseMs: 100 });
+    const gate = Promise.withResolvers<undefined>();
+    const renewOnStore = store.renew.bind(store);
+    const renew = vi.spyOn(store, 'renew').mockImplementationOnce(async (...args) => {
+      await gate.promise;
+      return renewOnStore(...args);
+    });
+    const result: unknown[] = [];
+    const renewing = locks.renew(lease, 60_000).then(
+      () => result.push(undefined),
+      (error: unknown) => result.push(error),
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(101);
+      assert.ok(result[0] instanceof LockLostError);
+      // The store's clock has not moved, so the late renewal holds the key for 60 s there.
+      gate.resolve(undefined);
+      await vi.advanceTimersByTimeAsync(1);
+      await testTool.flush();
+      assert.equal(renew.mock.settledResults[0]?.type, 'fulfilled');
+      assert.equal(await store.holder('a'), undefined);
+    } finally {
+      gate.resolve(undefined);
+      await renewing;
+      renew.mockRestore();
+      vi.useRealTimers();
     }
   });
 

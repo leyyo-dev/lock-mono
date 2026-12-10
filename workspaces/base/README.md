@@ -98,14 +98,20 @@ A lease is measured by the clock of the store (the database through `now()` of
 `@leyyo/record`, Redis), never by the clock of the pod that asked, so pods whose clocks
 differ agree on when a lease ended (lock-t41, lock-t7).
 This process also counts the lease on its own monotonic clock, from the moment it sent the
-acquire, so it gives up a lease before the store does.
+acquire, so it gives up a lease before the store does. A late answer is never handed out: an
+acquire or a renewal the store confirms after the lease ended here is freed at once (lock-t59,
+lock-t63).
 
 ## Errors
 
-| Error                 | When                                                                   |
-| --------------------- | ---------------------------------------------------------------------- |
-| `LockHeldError` (423) | another holder kept the key for the whole wait; params `key`, `waitMs` |
-| `LockLostError` (409) | the lease ended or another holder took the key; params `key`, `fence`  |
+| Error                           | When                                                                   |
+| ------------------------------- | ---------------------------------------------------------------------- |
+| `LockHeldError` (423)           | another holder kept the key for the whole wait; params `key`, `waitMs` |
+| `LockLostError` (409)           | the lease ended or another holder took the key; params `key`, `fence`  |
+| `ServiceUnavailableError` (503) | the store did not answer within the wait or the lease                  |
+
+Once the store answered "held" in an acquire, a retry that runs out of the wait is a
+`LockHeldError`, not a 503: the last retry only had the time left in the wait (lock-t62).
 
 Developer errors: `leyyo.lock.no-store`, `leyyo.lock.store-set`, `leyyo.lock.invalid-key` (a key is
 1 to 191 characters), `leyyo.lock.invalid-time`, `leyyo.lock.foreign-lease`.

@@ -203,6 +203,9 @@ class LocksImpl implements Locks {
   async acquire(key: string, options: AcquireOptions = {}): Promise<Lease> {
     const waitMs = this._timeOf('waitMs', options.waitMs ?? 0, 0);
     const until = waitMs === 0 ? undefined : performance.now() + Math.min(waitMs, MAX_TIMER_MS);
+    // Once the store answered "held" in this acquire, a retry that runs out of the wait is a held
+    // key, not an unavailable store: every store call answered, the last one only had less time.
+    let isHeld = false;
     for (;;) {
       const attempt: AcquireAttempt = { isAbandoned: false };
       const acquiring = this._tryAcquire(key, options, until, attempt);
@@ -210,6 +213,9 @@ class LocksImpl implements Locks {
         const remaining = Math.max(1, Math.ceil(until - performance.now()));
         if (await timeLimits.outlasts(acquiring, remaining)) {
           this._abandon(acquiring, attempt);
+          if (isHeld) {
+            throw new LockHeldError({ key, waitMs });
+          }
           throw new ServiceUnavailableError('The lock store did not confirm acquisition in time', {
             key,
             waitMs,
@@ -220,6 +226,7 @@ class LocksImpl implements Locks {
       if (lease !== undefined) {
         return lease;
       }
+      isHeld = true;
       const left = until === undefined ? 0 : until - performance.now();
       if (left <= 0) {
         throw new LockHeldError({ key, waitMs });
@@ -301,18 +308,52 @@ class LocksImpl implements Locks {
     const renewedUntil = sentAt + ms;
     const remaining = Math.max(1, Math.ceil(Math.min(own.deadline, renewedUntil) - sentAt));
     const renewal = store.renew(own.key, own.fence, ms);
-    if (
-      (await timeLimits.outlasts(renewal, remaining)) ||
-      !(await renewal) ||
-      performance.now() >= renewedUntil
-    ) {
+    if (await timeLimits.outlasts(renewal, remaining)) {
+      // The lease is lost here; a renewal the store confirms later would hold the key for nobody.
+      this._freeLate(store, own, renewal);
       const error = this._lost(own);
       own.end(error);
       throw error;
     }
-    // A release or local expiry while the write was pending cannot be undone by its response.
+    if (!(await renewal)) {
+      const error = this._lost(own);
+      own.end(error);
+      throw error;
+    }
+    if (
+      performance.now() >= renewedUntil ||
+      own.signal.aborted ||
+      performance.now() >= own.deadline
+    ) {
+      // Confirmed after the lease ended here (passed, released or lost): free the renewed fence.
+      this._freeLate(store, own, renewal);
+    }
     this._ensureLive(own);
+    if (performance.now() >= renewedUntil) {
+      const error = this._lost(own);
+      own.end(error);
+      throw error;
+    }
     own.deadline = renewedUntil;
+  }
+
+  /**
+   * Frees, best effort, the fence of a renewal that the store confirms after the lease ended in
+   * this process; a renewal that fails needs nothing.
+   */
+  private _freeLate(store: LockStore, own: LeaseImpl, renewal: Promise<boolean>): void {
+    void renewal
+      .then(async (isRenewed) => {
+        if (isRenewed) {
+          await store.release(own.key, own.fence);
+        }
+      })
+      .catch((e: unknown) => {
+        log.warn('a renewal confirmed after the lease ended could not be freed', e, {
+          key: own.key,
+          fence: own.fence,
+        });
+      });
   }
 
   async release(lease: Lease): Promise<void> {

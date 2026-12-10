@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.3 (2026-12-10)
+
+lock: LockHeldError after a held answer, free a late lock
+
 ## 2.0.2 (2026-12-10)
 
 Lock: bound acquire and release waits, free a late acquire, no lost warning on a release
