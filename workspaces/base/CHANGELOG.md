@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.2 (2026-12-10)
+
+Lock: bound acquire and release waits, free a late acquire, no lost warning on a release
+
 ## 2.0.1 (2026-12-07)
 
 Move to @leyyo/record: record stores, drivers and RecordStoreHost replace the entity store names

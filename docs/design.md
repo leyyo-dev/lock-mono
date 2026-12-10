@@ -59,8 +59,13 @@ await locks.withLock('relay:outbox', (lease) => work(lease.fence), { leaseMs: 30
 - **Errors.** `LockHeldError extends LockedError` (423) when the wait passed; `LockLostError
 extends ConflictError` (409) when the lease ended or another holder took the key. One class per
   kind (`err`); the key and the fence are params. Mistakes of the caller are `DeveloperError`s.
-- **Release of a lost lock throws.** Work done under the lease may have overlapped with the next
-  holder's, and the caller must know; `withLock` keeps the work's own error when the work threw.
+- A positive `waitMs` includes the store open and claim. A store that does not confirm within
+  it yields `ServiceUnavailableError`, and the abandoned attempt never hands out a lease: a fence
+  its store call still returns is freed. A confirmed contention timeout remains `LockHeldError`.
+- **Release.** The local signal aborts and renewal stops as soon as release begins. The
+  store then frees only the given fence. Release of a lost lock throws, because work under its
+  lease may have overlapped the next holder's work. Release confirmation is bounded by the lease
+  duration. `withLock` preserves the work's own error. It validates renewal options before acquire.
 - **Keys.** 1 to 191 characters: within the key column of every record store (MySQL's is
   `VARCHAR(250)` of utf8mb4) and of every index.
 - **Settings and config.** `LockSettings.leaseMs` (30 s) and `retryMs` (100 ms), changeable while
@@ -84,6 +89,13 @@ a minute still agree on when a lease ended.
 On top, `locks` counts each lease on the process's monotonic clock from the moment it sent the
 acquire or the renewal, and refuses `renew` and `check` once that passed without asking the store:
 the store's lease starts later, so the holder always gives up first.
+Renewal writes are serialized per lease. The heartbeat skips a tick while a renewal is pending,
+and a superseded stop callback leaves the current timer registered. A renewal must confirm
+before the local lease deadline. A reply received after local release or expiry cannot revive
+the lease; a heartbeat renewal that fails because the owner began the release is not a lost
+lock and logs nothing. An acquire reply received after its local lease window is discarded, with a
+best-effort release of just that fence. Holder checks wait no longer than the deadline observed
+at submission, even when another renewal extends the lease during the read.
 
 ## 5. The records store
 

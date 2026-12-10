@@ -1,5 +1,14 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { config, DeveloperError, logger, schemaSteps, settings, testResets } from '@leyyo/core';
+import {
+  config,
+  DeveloperError,
+  logger,
+  schemaSteps,
+  ServiceUnavailableError,
+  settings,
+  testResets,
+  timeLimits,
+} from '@leyyo/core';
 import { LockSchemaConfig } from './config/lock-schema.config.ts';
 import { LockHeldError } from './lock-held.error.ts';
 import { LockLostError } from './lock-lost.error.ts';
@@ -23,7 +32,7 @@ export interface Lease {
   readonly leaseMs: number;
   /**
    * Aborted when the lease is lost (its renewal found another holder, or its lease ended before a
-   * renewal got through; the reason is a `LockLostError`) or released.
+   * renewal got through; the reason is a `LockLostError`) or when release begins.
    */
   readonly signal: AbortSignal;
 }
@@ -33,8 +42,8 @@ export interface AcquireOptions {
   /** How long a lease holds, in milliseconds; `LockSettings.leaseMs` (30 s) by default. */
   readonly leaseMs?: number;
   /**
-   * How long `acquire` waits for a held key to come free, in milliseconds; 0 (the default) tries
-   * once. It tries again every `LockSettings.retryMs`.
+   * Total time to wait for an acquisition, including store calls, in milliseconds.
+   * The default of 0 tries once without adding an acquisition deadline.
    */
   readonly waitMs?: number;
 }
@@ -63,6 +72,7 @@ export interface Locks {
   /**
    * Takes the lock of `key`, waiting up to `waitMs` for it to come free.
    * @throws {LockHeldError} when another holder kept it for the whole wait.
+   * @throws {ServiceUnavailableError} when the store does not answer within a positive wait.
    * @throws {DeveloperError} `leyyo.lock.no-store`, `leyyo.lock.invalid-key`,
    * `leyyo.lock.invalid-time`.
    */
@@ -75,9 +85,10 @@ export interface Locks {
    */
   renew(lease: Lease, leaseMs?: number): Promise<void>;
   /**
-   * Frees the lock and stops its renewal loop; a released lease does nothing more.
+   * Ends the local lease and stops renewal immediately, then asks the store to free the lock.
    * @throws {LockLostError} when another holder took the key since: work done under the lease may
    * have overlapped with that holder's.
+   * @throws {ServiceUnavailableError} when release is not confirmed within the lease duration.
    */
   release(lease: Lease): Promise<void>;
   /**
@@ -118,6 +129,8 @@ export interface Locks {
   $testReset(): void;
 }
 
+/** The largest delay a Node.js timer can represent. */
+const MAX_TIMER_MS = 2_147_483_647;
 /** The longest key; it fits a primary key of every SQL store (MySQL's utf8mb4 index limit). */
 const MAX_KEY_LENGTH = 191;
 
@@ -135,6 +148,9 @@ class LeaseImpl implements Lease {
    */
   deadline: number;
   stopRenewal: StopRenewal | undefined;
+  renewing: Promise<void> | undefined;
+  /** Set once the owner began `release`; a renewal that fails after it is not a loss. */
+  isReleased = false;
   private readonly _controller = new AbortController();
 
   constructor(key: string, fence: number, leaseMs: number, sentAt: number) {
@@ -156,6 +172,11 @@ class LeaseImpl implements Lease {
       this._controller.abort(reason);
     }
   }
+}
+
+/** One try of an acquire with a wait; abandoned once the wait ran out before the store answered. */
+interface AcquireAttempt {
+  isAbandoned: boolean;
 }
 
 class LocksImpl implements Locks {
@@ -181,13 +202,25 @@ class LocksImpl implements Locks {
 
   async acquire(key: string, options: AcquireOptions = {}): Promise<Lease> {
     const waitMs = this._timeOf('waitMs', options.waitMs ?? 0, 0);
-    const until = performance.now() + waitMs;
+    const until = waitMs === 0 ? undefined : performance.now() + Math.min(waitMs, MAX_TIMER_MS);
     for (;;) {
-      const lease = await this.tryAcquire(key, options);
+      const attempt: AcquireAttempt = { isAbandoned: false };
+      const acquiring = this._tryAcquire(key, options, until, attempt);
+      if (until !== undefined) {
+        const remaining = Math.max(1, Math.ceil(until - performance.now()));
+        if (await timeLimits.outlasts(acquiring, remaining)) {
+          this._abandon(acquiring, attempt);
+          throw new ServiceUnavailableError('The lock store did not confirm acquisition in time', {
+            key,
+            waitMs,
+          });
+        }
+      }
+      const lease = await acquiring;
       if (lease !== undefined) {
         return lease;
       }
-      const left = until - performance.now();
+      const left = until === undefined ? 0 : until - performance.now();
       if (left <= 0) {
         throw new LockHeldError({ key, waitMs });
       }
@@ -195,9 +228,18 @@ class LocksImpl implements Locks {
     }
   }
 
-  async tryAcquire(
+  tryAcquire(
     key: string,
     options: Omit<AcquireOptions, 'waitMs'> = {},
+  ): Promise<Lease | undefined> {
+    return this._tryAcquire(key, options);
+  }
+
+  private async _tryAcquire(
+    key: string,
+    options: Omit<AcquireOptions, 'waitMs'>,
+    deadline?: number,
+    attempt?: AcquireAttempt,
   ): Promise<Lease | undefined> {
     this._check(key);
     const leaseMs = this._timeOf(
@@ -205,36 +247,89 @@ class LocksImpl implements Locks {
       options.leaseMs ?? settings.get(LockSettings).leaseMs,
       1,
     );
+    const expired = (): boolean =>
+      attempt?.isAbandoned === true || (deadline !== undefined && performance.now() >= deadline);
+    if (expired()) {
+      return undefined;
+    }
     const store = await this._open();
+    if (expired()) {
+      return undefined;
+    }
     const sentAt = performance.now();
     const fence = await store.acquire(key, leaseMs);
-    return fence === undefined ? undefined : new LeaseImpl(key, fence, leaseMs, sentAt);
+    if (fence === undefined) {
+      return undefined;
+    }
+    const lease = new LeaseImpl(key, fence, leaseMs, sentAt);
+    if (!expired() && performance.now() < lease.deadline) {
+      return lease;
+    }
+    // A reply can arrive after this pod's safe lease window. Free only that fence if it remains.
+    void Promise.resolve()
+      .then(() => store.release(key, fence))
+      .catch((e: unknown) => {
+        log.warn('a lock received after local expiry could not be freed', e, { key, fence });
+      });
+    return undefined;
   }
 
   async renew(lease: Lease, leaseMs?: number): Promise<void> {
     const own = this._own(lease);
     const ms = this._timeOf('leaseMs', leaseMs ?? own.leaseMs, 1);
     this._ensureLive(own);
+    const previous = own.renewing;
+    const renewing =
+      previous === undefined
+        ? this._renewOnStore(own, ms)
+        : previous.catch(() => undefined).then(() => this._renewOnStore(own, ms));
+    own.renewing = renewing;
+    try {
+      await renewing;
+    } finally {
+      if (own.renewing === renewing) {
+        own.renewing = undefined;
+      }
+    }
+  }
+
+  private async _renewOnStore(own: LeaseImpl, ms: number): Promise<void> {
+    this._ensureLive(own);
     const store = await this._open();
+    this._ensureLive(own);
     const sentAt = performance.now();
-    if (!(await store.renew(own.key, own.fence, ms))) {
+    const renewedUntil = sentAt + ms;
+    const remaining = Math.max(1, Math.ceil(Math.min(own.deadline, renewedUntil) - sentAt));
+    const renewal = store.renew(own.key, own.fence, ms);
+    if (
+      (await timeLimits.outlasts(renewal, remaining)) ||
+      !(await renewal) ||
+      performance.now() >= renewedUntil
+    ) {
       const error = this._lost(own);
       own.end(error);
       throw error;
     }
-    own.deadline = sentAt + ms;
+    // A release or local expiry while the write was pending cannot be undone by its response.
+    this._ensureLive(own);
+    own.deadline = renewedUntil;
   }
 
   async release(lease: Lease): Promise<void> {
     const own = this._own(lease);
-    own.stopRenewal?.();
-    own.stopRenewal = undefined;
-    this._renewing.delete(own);
-    const store = await this._open();
-    const isFreed = await store.release(own.key, own.fence);
+    own.isReleased = true;
     const error = this._lost(own);
     own.end(error);
-    if (!isFreed) {
+    const timeoutMs = Math.min(own.leaseMs, MAX_TIMER_MS);
+    const releasing = this._open().then((store) => store.release(own.key, own.fence));
+    if (await timeLimits.outlasts(releasing, timeoutMs)) {
+      throw new ServiceUnavailableError('The lock store did not confirm release in time', {
+        key: own.key,
+        fence: own.fence,
+        timeoutMs,
+      });
+    }
+    if (!(await releasing)) {
       throw error;
     }
   }
@@ -243,7 +338,20 @@ class LocksImpl implements Locks {
     const own = this._own(lease);
     this._ensureLive(own);
     const store = await this._open();
-    if ((await store.holder(own.key)) !== own.fence) {
+    this._ensureLive(own);
+    const remaining = Math.max(1, Math.ceil(own.deadline - performance.now()));
+    const checking = store.holder(own.key);
+    if (await timeLimits.outlasts(checking, Math.min(remaining, MAX_TIMER_MS))) {
+      this._ensureLive(own);
+      // A concurrent renewal can keep the lease live without confirming this holder check.
+      throw new ServiceUnavailableError('The lock store did not confirm the holder in time', {
+        key: own.key,
+        fence: own.fence,
+      });
+    }
+    const holder = await checking;
+    this._ensureLive(own);
+    if (holder !== own.fence) {
       const error = this._lost(own);
       own.end(error);
       throw error;
@@ -252,27 +360,24 @@ class LocksImpl implements Locks {
 
   keepAlive(lease: Lease, everyMs?: number): StopRenewal {
     const own = this._own(lease);
+    this._ensureLive(own);
+    const ms = this._timeOf('renewEveryMs', everyMs ?? Math.max(1, Math.floor(own.leaseMs / 3)), 1);
     own.stopRenewal?.();
-    const ms = this._timeOf('renewEveryMs', everyMs ?? Math.floor(own.leaseMs / 3), 1);
-    let isRunning = false;
     // A plain timer on purpose, not `backgroundWork.every`: it lives only while the work runs, and
     // on an isolate a loop of `backgroundWork` runs only at the next tick, after the lease ended.
     const timer = setInterval(() => {
-      if (isRunning) {
-        return;
+      if (own.renewing === undefined) {
+        void this._renewOnce(own);
       }
-      isRunning = true;
-      void this._renewOnce(own).finally(() => {
-        isRunning = false;
-      });
     }, ms);
     timer.unref();
     const stop = (): void => {
+      if (own.stopRenewal !== stop) {
+        return;
+      }
       clearInterval(timer);
       this._renewing.delete(own);
-      if (own.stopRenewal === stop) {
-        own.stopRenewal = undefined;
-      }
+      own.stopRenewal = undefined;
     };
     own.stopRenewal = stop;
     this._renewing.add(own);
@@ -284,14 +389,22 @@ class LocksImpl implements Locks {
     work: (lease: Lease) => Promise<T>,
     options: WithLockOptions = {},
   ): Promise<T> {
+    const renewEveryMs =
+      options.renewEveryMs === undefined
+        ? undefined
+        : this._timeOf('renewEveryMs', options.renewEveryMs, 1);
     const lease = await this.acquire(key, options);
-    this.keepAlive(lease, options.renewEveryMs);
     let result: T;
     try {
+      this.keepAlive(lease, renewEveryMs);
       result = await work(lease);
     } catch (e) {
       await this.release(lease).catch((released: unknown) => {
-        log.warn('the lock of failed work was lost before its release', released);
+        if (released instanceof LockLostError) {
+          log.warn('the lock of failed work was lost before its release', released);
+        } else {
+          log.warn('the release of the lock of failed work was not confirmed', released);
+        }
       });
       throw e;
     }
@@ -336,11 +449,38 @@ class LocksImpl implements Locks {
     this._opening = undefined;
   }
 
+  /**
+   * Called when an acquire with a wait ran out of time while its store call was still pending: the
+   * attempt hands out no lease any more, and a lease it settled with anyway is freed at once.
+   */
+  private _abandon(acquiring: Promise<Lease | undefined>, attempt: AcquireAttempt): void {
+    attempt.isAbandoned = true;
+    void acquiring.then(
+      async (lease) => {
+        if (lease === undefined) {
+          return;
+        }
+        await this.release(lease).catch((e: unknown) => {
+          log.warn('a lock acquired after its wait ended could not be freed', e, {
+            key: lease.key,
+            fence: lease.fence,
+          });
+        });
+      },
+      () => undefined,
+    );
+  }
+
   /** One renewal of the loop: a lost lock or an ended lease aborts the lease's signal. */
   private async _renewOnce(lease: LeaseImpl): Promise<void> {
     try {
       await this.renew(lease);
     } catch (e) {
+      if (lease.isReleased) {
+        // The owner began the release while this renewal ran: the lease ended, it was not lost.
+        this._renewing.delete(lease);
+        return;
+      }
       if (e instanceof LockLostError) {
         log.warn('a lock was lost while its work ran', { key: lease.key, fence: lease.fence });
         lease.end(e);

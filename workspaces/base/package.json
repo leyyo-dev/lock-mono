@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/lock",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "description": "Locks of the Leyyo platform: a lease on a key with a fence token, renewed while long work runs, held in a store the application attaches",
   "keywords": [
     "leyyo",

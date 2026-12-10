@@ -1,9 +1,9 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { afterEach, describe, test } from 'vitest';
+import { afterEach, describe, onTestFinished, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { settings } from '@leyyo/core';
-import { testMatch } from '@leyyo/core/testing';
-import { LockHeldError, LockLostError, locks, type LockStore } from '@leyyo/lock';
+import { logger, ServiceUnavailableError, settings, timeLimits } from '@leyyo/core';
+import { testMatch, testTool } from '@leyyo/core/testing';
+import { type Lease, LockHeldError, LockLostError, locks, type LockStore } from '@leyyo/lock';
 import { fakeLockClock, memoryLockStore } from '@leyyo/lock-testing';
 
 afterEach(() => {
@@ -38,6 +38,114 @@ describe('acquire', () => {
     }, 30);
     const second = await locks.acquire('a', { leaseMs: 5000, waitMs: 2000 });
     assert.equal(second.fence, 2);
+  });
+
+  test('[lock-t51] an acquire acknowledgement after local expiry returns no lease and frees its fence', async () => {
+    vi.useFakeTimers({ toFake: ['performance'] });
+    const { store } = attach();
+    const seen = Promise.withResolvers<undefined>();
+    const gate = Promise.withResolvers<undefined>();
+    const acquire = store.acquire.bind(store);
+    const late = vi.spyOn(store, 'acquire').mockImplementationOnce(async (...args) => {
+      const fence = await acquire(...args);
+      seen.resolve(undefined);
+      await gate.promise;
+      return fence;
+    });
+    const pending = locks.tryAcquire('a', { leaseMs: 100 });
+    try {
+      await seen.promise;
+      await vi.advanceTimersByTimeAsync(101);
+      gate.resolve(undefined);
+      assert.equal(await pending, undefined);
+      assert.equal(await store.holder('a'), undefined);
+      assert.equal((await locks.acquire('a')).fence, 2);
+    } finally {
+      gate.resolve(undefined);
+      await pending;
+      late.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  test.each(['open', 'claim'] as const)(
+    '[lock-t52] a pending store %s cannot exceed an explicit acquire wait',
+    async (stage) => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+      const { store } = attach();
+      const entered = Promise.withResolvers<undefined>();
+      const gate = Promise.withResolvers<undefined>();
+      const afterGate = async <T>(work: Promise<T>): Promise<T> => {
+        const result = await work;
+        entered.resolve(undefined);
+        await gate.promise;
+        return result;
+      };
+      const openStore = store.open.bind(store);
+      const acquireFence = store.acquire.bind(store);
+      const open = vi.spyOn(store, 'open');
+      const acquire = vi.spyOn(store, 'acquire');
+      if (stage === 'open') {
+        open.mockImplementationOnce(() => afterGate(openStore()));
+      } else {
+        acquire.mockImplementationOnce((...args) => afterGate(acquireFence(...args)));
+      }
+      const result: unknown[] = [];
+      const pending = locks.acquire('a', { leaseMs: 1000, waitMs: 25 }).then(
+        (lease) => result.push(lease),
+        (error: unknown) => result.push(error),
+      );
+      try {
+        await entered.promise;
+        await vi.advanceTimersByTimeAsync(26);
+        assert.ok(result[0] instanceof ServiceUnavailableError);
+        gate.resolve(undefined);
+        await vi.advanceTimersByTimeAsync(1);
+        assert.equal(await store.holder('a'), undefined);
+        assert.equal(acquire.mock.calls.length, stage === 'open' ? 0 : 1);
+      } finally {
+        gate.resolve(undefined);
+        await pending;
+        open.mockRestore();
+        acquire.mockRestore();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  test('[lock-t59] a store answer after the acquire wait ran out is freed, never handed out', async () => {
+    const { store } = attach();
+    const entered = Promise.withResolvers<undefined>();
+    const gate = Promise.withResolvers<undefined>();
+    const acquireFence = store.acquire.bind(store);
+    const acquire = vi.spyOn(store, 'acquire').mockImplementationOnce(async (...args) => {
+      entered.resolve(undefined);
+      await gate.promise;
+      return acquireFence(...args);
+    });
+    // The wait's timer wins before the wait passed by the monotonic clock: Node timers may fire
+    // about a millisecond early, so the late answer still falls inside the wait.
+    const outlasts = vi.spyOn(timeLimits, 'outlasts').mockImplementationOnce(async () => {
+      await entered.promise;
+      return true;
+    });
+    onTestFinished(() => {
+      gate.resolve(undefined);
+      acquire.mockRestore();
+      outlasts.mockRestore();
+    });
+    await assert.rejects(
+      locks.acquire('a', { leaseMs: 60_000, waitMs: 60_000 }),
+      ServiceUnavailableError,
+    );
+    gate.resolve(undefined);
+    // The late answer took fence 1; the abandoned attempt frees it instead of handing it out.
+    await testTool.until(
+      async () =>
+        acquire.mock.settledResults[0]?.type === 'fulfilled' &&
+        (await store.holder('a')) === undefined,
+    );
+    assert.equal((await locks.tryAcquire('a'))?.fence, 2);
   });
 
   test('[lock-t17] throws LockHeldError with the key when the wait passes', async () => {
@@ -88,6 +196,119 @@ describe('a stale holder', () => {
     await locks.renew(current);
   });
 
+  test('[lock-t49] release closes the local lease before the store confirms it', async () => {
+    const { store } = attach();
+    const lease = await locks.acquire('a', { leaseMs: 30_000 });
+    const renewEntered = Promise.withResolvers<undefined>();
+    const releaseEntered = Promise.withResolvers<undefined>();
+    const finishRenew = Promise.withResolvers<undefined>();
+    const finishRelease = Promise.withResolvers<undefined>();
+    const renew = store.renew.bind(store);
+    const release = store.release.bind(store);
+    const renewing = vi.spyOn(store, 'renew').mockImplementationOnce(async (...args) => {
+      renewEntered.resolve(undefined);
+      await finishRenew.promise;
+      return renew(...args);
+    });
+    const releasing = vi.spyOn(store, 'release').mockImplementationOnce(async (...args) => {
+      releaseEntered.resolve(undefined);
+      await finishRelease.promise;
+      return release(...args);
+    });
+    const old = locks.renew(lease).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    await renewEntered.promise;
+    const pending = locks.release(lease);
+    try {
+      await releaseEntered.promise;
+      assert.equal(lease.signal.aborted, true);
+      await assert.rejects(locks.check(lease), LockLostError);
+      await assert.rejects(locks.renew(lease), LockLostError);
+      assert.throws(() => locks.keepAlive(lease), LockLostError);
+      finishRenew.resolve(undefined);
+      assert.ok((await old) instanceof LockLostError);
+      assert.equal(renewing.mock.calls.length, 1);
+    } finally {
+      finishRenew.resolve(undefined);
+      finishRelease.resolve(undefined);
+      await Promise.all([old, pending]);
+      renewing.mockRestore();
+      releasing.mockRestore();
+    }
+  });
+
+  test('[lock-t50] a stalled renewal aborts its lease at the local deadline', async () => {
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'],
+    });
+    const { store } = attach();
+    const lease = await locks.acquire('a', { leaseMs: 100 });
+    const gate = Promise.withResolvers<boolean>();
+    const renew = vi.spyOn(store, 'renew').mockReturnValueOnce(gate.promise);
+    const stop = locks.keepAlive(lease, 20);
+    try {
+      await vi.advanceTimersByTimeAsync(120);
+      assert.equal(renew.mock.calls.length, 1);
+      assert.ok(lease.signal.reason instanceof LockLostError);
+      gate.resolve(true);
+      await vi.advanceTimersByTimeAsync(100);
+      assert.equal(renew.mock.calls.length, 1);
+      await assert.rejects(locks.check(lease), LockLostError);
+    } finally {
+      stop();
+      gate.resolve(true);
+      await vi.advanceTimersByTimeAsync(1);
+      vi.useRealTimers();
+      renew.mockRestore();
+    }
+  });
+
+  test.each([false, true])(
+    '[lock-t58] a stalled holder check returns at its deadline (lease renewed=%s)',
+    async (renewed) => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+      const { store } = attach();
+      const lease = await locks.acquire('a', { leaseMs: 100 });
+      const entered = Promise.withResolvers<undefined>();
+      const gate = Promise.withResolvers<number | undefined>();
+      const holder = vi.spyOn(store, 'holder').mockImplementationOnce(() => {
+        entered.resolve(undefined);
+        return gate.promise;
+      });
+      const result: unknown[] = [];
+      const checking = locks.check(lease).then(
+        () => {
+          result.push(undefined);
+        },
+        (error: unknown) => {
+          result.push(error);
+        },
+      );
+      try {
+        await entered.promise;
+        if (renewed) {
+          await locks.renew(lease, 300);
+        }
+        await vi.advanceTimersByTimeAsync(120);
+        assert.equal(result.length, 1);
+        assert.ok(
+          renewed
+            ? result[0] instanceof ServiceUnavailableError
+            : result[0] instanceof LockLostError,
+        );
+        assert.equal(lease.signal.aborted, !renewed);
+      } finally {
+        gate.resolve(lease.fence);
+        await checking;
+        await locks.release(lease);
+        holder.mockRestore();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   test('[lock-t20] a lease that passed by the clock of the process is lost without asking the store', async () => {
     const asked: string[] = [];
     const store = memoryLockStore();
@@ -129,6 +350,220 @@ describe('withLock and keepAlive', () => {
       RangeError,
     );
     assert.notEqual(await locks.tryAcquire('a'), undefined);
+  });
+
+  test.each([false, true])(
+    '[lock-t53] a stalled release bounds withLock and preserves a work error (work fails=%s)',
+    async (workFails) => {
+      vi.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'],
+      });
+      const { store } = attach();
+      const entered = Promise.withResolvers<undefined>();
+      const gate = Promise.withResolvers<boolean>();
+      const release = vi.spyOn(store, 'release').mockImplementationOnce(() => {
+        entered.resolve(undefined);
+        return gate.promise;
+      });
+      const failure = new RangeError('work failed');
+      const result: unknown[] = [];
+      const done = locks
+        .withLock('a', () => (workFails ? Promise.reject(failure) : Promise.resolve(1)), {
+          leaseMs: 100,
+        })
+        .then(
+          (value) => result.push(value),
+          (error: unknown) => result.push(error),
+        );
+      try {
+        await entered.promise;
+        await vi.advanceTimersByTimeAsync(101);
+        assert.equal(result.length, 1);
+        if (workFails) {
+          assert.equal(result[0], failure);
+        } else {
+          assert.ok(result[0] instanceof ServiceUnavailableError);
+        }
+      } finally {
+        gate.resolve(true);
+        await done;
+        release.mockRestore();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  test('[lock-t60] a heartbeat renewal that lands after the owner released logs no lost lock', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
+    const lines = logger.$testCapture();
+    const { store } = attach();
+    const entered = Promise.withResolvers<undefined>();
+    const gate = Promise.withResolvers<undefined>();
+    const renewed = Promise.withResolvers<undefined>();
+    const renewOnStore = store.renew.bind(store);
+    const renew = vi.spyOn(store, 'renew').mockImplementationOnce(async (...args) => {
+      entered.resolve(undefined);
+      await gate.promise;
+      const result = await renewOnStore(...args);
+      renewed.resolve(undefined);
+      return result;
+    });
+    onTestFinished(() => {
+      gate.resolve(undefined);
+      renew.mockRestore();
+      vi.useRealTimers();
+      logger.$testReset();
+    });
+    let held: Lease | undefined;
+    const done = locks.withLock(
+      'a',
+      async (lease) => {
+        held = lease;
+        await entered.promise;
+        return lease.fence;
+      },
+      { leaseMs: 5000, renewEveryMs: 20 },
+    );
+    await vi.advanceTimersByTimeAsync(21);
+    assert.equal(await done, 1);
+    gate.resolve(undefined);
+    await renewed.promise;
+    await testTool.flush();
+    assert.equal(held?.signal.aborted, true);
+    assert.deepEqual(
+      lines.filter((l) => l.level === 'warn').map((l) => l.message),
+      [],
+    );
+    assert.equal(await store.holder('a'), undefined);
+  });
+
+  test('[lock-t61] an unconfirmed release after failed work is logged as unconfirmed, not as lost', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const lines = logger.$testCapture();
+    const { store } = attach();
+    const entered = Promise.withResolvers<undefined>();
+    const gate = Promise.withResolvers<boolean>();
+    const release = vi.spyOn(store, 'release').mockImplementationOnce(() => {
+      entered.resolve(undefined);
+      return gate.promise;
+    });
+    onTestFinished(() => {
+      gate.resolve(true);
+      release.mockRestore();
+      vi.useRealTimers();
+      logger.$testReset();
+    });
+    const failure = new RangeError('work failed');
+    const done = locks.withLock('a', () => Promise.reject(failure), { leaseMs: 100 });
+    const rejected = assert.rejects(done, (e: unknown) => e === failure);
+    await entered.promise;
+    await vi.advanceTimersByTimeAsync(101);
+    await rejected;
+    assert.deepEqual(
+      lines.filter((l) => l.level === 'warn').map((l) => l.message),
+      ['the release of the lock of failed work was not confirmed'],
+    );
+  });
+
+  test('[lock-t54] withLock validates renewal before taking a fence and supports short leases', async () => {
+    vi.useFakeTimers({ toFake: ['performance'] });
+    const { store } = attach();
+    const acquire = vi.spyOn(store, 'acquire');
+    try {
+      await assert.rejects(
+        locks.withLock('a', () => Promise.resolve(0), { renewEveryMs: 0 }),
+        testMatch.error({ code: 'leyyo.lock.invalid-time' }),
+      );
+      assert.equal(acquire.mock.calls.length, 0);
+      assert.equal(
+        await locks.withLock('a', (lease) => Promise.resolve(lease.fence), { leaseMs: 2 }),
+        1,
+      );
+      assert.equal(await store.holder('a'), undefined);
+    } finally {
+      vi.useRealTimers();
+      acquire.mockRestore();
+    }
+  });
+
+  test('[lock-t55] an invalid keepAlive change preserves the current renewal timer', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
+    const { store } = attach();
+    const renew = vi.spyOn(store, 'renew');
+    const lease = await locks.acquire('a', { leaseMs: 120 });
+    const stop = locks.keepAlive(lease, 20);
+    try {
+      assert.throws(
+        () => locks.keepAlive(lease, 0),
+        testMatch.error({ code: 'leyyo.lock.invalid-time' }),
+      );
+      await vi.advanceTimersByTimeAsync(21);
+      assert.equal(renew.mock.calls.length, 1);
+    } finally {
+      stop();
+      await locks.release(lease);
+      vi.useRealTimers();
+      renew.mockRestore();
+    }
+  });
+
+  test('[lock-t56] manual renewals and the heartbeat cannot reorder writes for one lease', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
+    const { store, clock } = attach();
+    const lease = await locks.acquire('a', { leaseMs: 5000 });
+    const entered = Promise.withResolvers<undefined>();
+    const gate = Promise.withResolvers<undefined>();
+    const renew = store.renew.bind(store);
+    const writes = vi.spyOn(store, 'renew').mockImplementationOnce(async (...args) => {
+      entered.resolve(undefined);
+      await gate.promise;
+      return renew(...args);
+    });
+    const first = locks.renew(lease, 1000);
+    await entered.promise;
+    const second = locks.renew(lease, 2000);
+    const stop = locks.keepAlive(lease, 20);
+    try {
+      await vi.advanceTimersByTimeAsync(21);
+      const writesBeforeConfirmation = writes.mock.calls.length;
+      stop();
+      gate.resolve(undefined);
+      await Promise.all([first, second]);
+      assert.equal(writesBeforeConfirmation, 1);
+      assert.deepEqual(
+        writes.mock.calls.map((args) => args[2]),
+        [1000, 2000],
+      );
+      clock.advance(1500);
+      assert.equal(await store.holder('a'), lease.fence);
+    } finally {
+      stop();
+      gate.resolve(undefined);
+      await Promise.allSettled([first, second]);
+      await locks.release(lease);
+      writes.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  test('[lock-t57] an obsolete stop callback cannot hide its replacement from shutdown', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
+    const { store } = attach();
+    const lease = await locks.acquire('a', { leaseMs: 5000 });
+    const renew = vi.spyOn(store, 'renew');
+    const obsolete = locks.keepAlive(lease, 10);
+    const replacement = locks.keepAlive(lease, 20);
+    try {
+      obsolete();
+      locks.stop();
+      await vi.advanceTimersByTimeAsync(100);
+      assert.equal(renew.mock.calls.length, 0);
+    } finally {
+      replacement();
+      await locks.release(lease);
+      renew.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   test('[lock-t23] the renewal loop holds the key past its first lease while the work runs', async () => {
