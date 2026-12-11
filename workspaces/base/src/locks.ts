@@ -853,7 +853,7 @@ class LocksImpl implements Locks {
           locks: space.name,
           environment,
           hint: 'A memory store holds the locks of one process, so two pods take the same key at once; it runs outside development and test only with a stated reason (one pod, a demo).',
-          fix: `Attach a store (LockRecords.create('${space.name}').configure({ store: 'main' }).attach()), or state why memory is fine: locks.attachMemory('${space.name}', { memory: { reason: '...' } }) or LOCK_MEMORY_REASON.`,
+          fix: `For an application that runs one pod, state why memory is fine; one line is enough:\nLOCK_MEMORY_REASON='one pod'\n(or locks.attachMemory('${space.name}', { memory: { reason: 'one pod' } })). With several pods, attach a shared store: LockRecords.create('${space.name}').configure({ store: 'main' }).attach().`,
         },
       );
     }

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.5 (2026-12-11)
+
+memory refusal: the fix leads with the one-line reason for a single-pod application, the shared store second (common-1872)
+
 ## 2.0.4 (2026-12-11)
 
 lock: stores on the create/configure/attach convention
