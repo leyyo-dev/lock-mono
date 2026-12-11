@@ -9,8 +9,9 @@ export interface LockClock {
 }
 
 /**
- * Where locks are held. The application attaches one (`@leyyo/lock-records` on any entity
- * store, `@leyyo/lock-cache` on Redis); a memory store for tests is in `@leyyo/lock-testing`.
+ * Where locks are held. The application attaches one by name (`LockRecords` of
+ * `@leyyo/lock-records` on any record store, `LockCache` of `@leyyo/lock-cache` on Redis); the
+ * memory store is `memoryLockStore` (`locks.attachMemory()`).
  *
  * Every method is atomic for its key, also across pods: of many callers that acquire a key at the
  * same moment, one gets it. A lease is measured with the clock of the store, never with the clock

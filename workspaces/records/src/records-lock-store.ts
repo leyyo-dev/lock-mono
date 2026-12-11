@@ -7,9 +7,9 @@ import {
 } from '@leyyo/record';
 import { LockSchemaConfig, type LockStore } from '@leyyo/lock';
 
-/** The namespace of the collection: the table is `{prefix}lock_leases`. */
+/** The namespace of the collection: the table is `{prefix}lock_{collection}`, `lock_leases` by default. */
 export const LOCK_RECORDS_NAMESPACE = 'lock';
-/** The name of the collection in its namespace. */
+/** The name of the collection in its namespace when `collection` is left out. */
 export const LOCK_RECORDS_NAME = 'leases';
 
 /** A key as the collection keeps it: its last fence and when its lease ends. */
@@ -23,10 +23,16 @@ export interface LockLeaseBody extends StoreValue {
   readonly heldUntil: number;
 }
 
-/** Options of `recordsLockStore`. */
+/** Options of the store on the records; `LockRecords.configure` takes them. */
 export interface RecordsLockStoreOptions {
-  /** The record store the leases live in, by name; `main` when left out. */
-  readonly store?: string;
+  /** The record store the leases live in, by name (`recordStores.get(store)`, opened late). */
+  readonly store: string;
+  /**
+   * The name of the collection in the namespace `lock`, lowercase snake_case; `leases` by
+   * default. Lock stores of several names on one record store may share it: their keys then share
+   * one key space.
+   */
+  readonly collection?: string;
   /**
    * How long the offset to the store's clock is used before it is read again, in milliseconds
    * (`clockRefreshMs` of the collection); 10 s by default, `0` reads the store's clock every time.
@@ -63,11 +69,11 @@ class RecordsLockStoreImpl implements RecordsLockStore {
   readonly records: RecordCollection<LockLeaseBody>;
 
   constructor(options: RecordsLockStoreOptions) {
-    const store = options.store ?? 'main';
+    const store = options.store;
     this.name = `records:${store}`;
     this.records = RecordCollection.define<LockLeaseBody>({
       namespace: LOCK_RECORDS_NAMESPACE,
-      name: LOCK_RECORDS_NAME,
+      name: options.collection ?? LOCK_RECORDS_NAME,
       store,
       // LOCK_SCHEMA_ON_START, else SCHEMA_ON_START, decides whether the start makes it.
       schemaOnStart: () => config.get(LockSchemaConfig).onStart,
@@ -172,13 +178,13 @@ class RecordsLockStoreImpl implements RecordsLockStore {
 }
 
 /**
- * A new store of locks on the system records of a record store:
- * `locks.use(recordsLockStore({ store: 'main' }))`. The schema steps `lock` and
+ * A new store of locks on the system records of a record store; the application attaches it with
+ * `LockRecords.create().configure({ store: 'main' }).attach()`, tests build it here. The schema steps `lock` and
  * `records.lock.{store}` of `@leyyo/core` make its collection (`leyyo run core.schema`); in
  * development and test the start does.
  * @throws {DeveloperError} `leyyo.record.invalid-name` for a configured table prefix that
  * makes the name too long (at the first use).
  */
-export function recordsLockStore(options: RecordsLockStoreOptions = {}): RecordsLockStore {
+export function recordsLockStore(options: RecordsLockStoreOptions): RecordsLockStore {
   return new RecordsLockStoreImpl(options);
 }

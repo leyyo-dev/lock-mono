@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.4 (2026-12-11)
+
+lock: stores on the create/configure/attach convention
+
 ## 2.0.3 (2026-12-10)
 
 lock: LockHeldError after a held answer, free a late lock

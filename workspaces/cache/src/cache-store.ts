@@ -149,7 +149,7 @@ class CacheLockStore implements LockStore {
         {
           store: this.name,
           hint: 'locks opens its store before the first use; a store used directly must be opened first.',
-          fix: 'await store.open() before using it, or give it to locks.use(store).',
+          fix: "await store.open() before using it, or attach it: LockCache.create().configure({ cache: 'main' }).attach().",
         },
       );
     }
@@ -179,7 +179,7 @@ class CacheLockStore implements LockStore {
             cache: connection.name,
             tech: connection.tech,
             hint: 'A lock is taken with SET NX PX and renewed and released by its fence in a Lua script, which only Redis runs.',
-            fix: 'Give a connection of @leyyo/cache-redis or @leyyo/cache-ioredis; in a test, memoryLockStore() of @leyyo/lock-testing.',
+            fix: 'Give a connection of @leyyo/cache-redis or @leyyo/cache-ioredis; in a test, locks.attachMemory() of @leyyo/lock.',
           },
         );
     }
@@ -213,8 +213,8 @@ class CacheLockStore implements LockStore {
         'The store takes a cache connection',
         {
           given: typeof value,
-          hint: 'cacheLockStore takes a Redis connection of @leyyo/cache: its name in cache, its token or the object.',
-          fix: "cacheLockStore('main'), or the connection .attach() returned.",
+          hint: 'LockCache takes a Redis connection of @leyyo/cache: its name in cache, its token or the object.',
+          fix: "LockCache.create().configure({ cache: 'main' }), or the connection .attach() returned.",
         },
       );
     }
@@ -224,7 +224,8 @@ class CacheLockStore implements LockStore {
 
 /**
  * The store of locks on a Redis connection of `@leyyo/cache`, given by name, token or object
- * (`prv.6.3`): `locks.use(cacheLockStore('main'))`.
+ * (`prv.6.3`); the application attaches it with
+ * `LockCache.create().configure({ cache: 'main' }).attach()`, tests build it here.
  */
 export function cacheLockStore(ref: CacheRef): LockStore {
   return new CacheLockStore(ref);

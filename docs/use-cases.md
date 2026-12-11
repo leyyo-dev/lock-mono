@@ -23,7 +23,7 @@ fence that rises with every holder, and a renewal loop for long work, on any rec
 system records of `@leyyo/record`) or Redis.
 
 ```ts
-locks.use(recordsLockStore({ store: 'main' }));
+LockRecords.create().configure({ store: 'main' }).attach();
 
 await locks.withLock('relay:outbox', async (lease) => {
   for (const batch of await outbox.pending()) {

@@ -1,6 +1,7 @@
 import { describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { fakeLockClock, memoryLockStore } from '@leyyo/lock-testing';
+import { memoryLockStore } from '@leyyo/lock';
+import { fakeLockClock } from '@leyyo/lock-testing';
 import { lockStoreSuite } from '@leyyo/lock-testing/suite';
 
 // On a fake clock: leases end without waiting.

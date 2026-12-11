@@ -1,4 +1,4 @@
-import type { LockClock, LockStore } from '@leyyo/lock';
+import type { LockClock, LockStore } from './store.ts';
 
 /** Options of `memoryLockStore`. */
 export interface MemoryLockStoreOptions {
@@ -15,8 +15,9 @@ interface Entry {
 const systemClock: LockClock = { now: () => Date.now() };
 
 /**
- * The store of one process, in memory, for tests and scripts: every pod would hold its own locks,
- * so an application of several pods never runs on it.
+ * The store of one process, in memory, for tests, scripts and one pod: every pod would hold its own
+ * locks, so an application of several pods never runs on it (`locks` refuses it outside
+ * `development` and `test` without a reason).
  */
 class MemoryLockStore implements LockStore {
   readonly name = 'memory';
@@ -69,7 +70,10 @@ class MemoryLockStore implements LockStore {
   }
 }
 
-/** A memory store of locks, empty; each call gives its own. */
+/**
+ * A memory store of locks, empty; each call gives its own. `locks.attachMemory()` attaches one;
+ * the store suites take it as it is.
+ */
 export function memoryLockStore(options: MemoryLockStoreOptions = {}): LockStore {
   return new MemoryLockStore(options);
 }

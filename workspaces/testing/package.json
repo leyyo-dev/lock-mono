@@ -1,7 +1,7 @@
 {
   "name": "@leyyo/lock-testing",
-  "version": "2.0.0",
-  "description": "The shared tests of the lock packages of the Leyyo platform, on Vitest (lockStoreSuite), a memory store and a fake clock: a dev dependency of tests, never of production code",
+  "version": "2.0.1",
+  "description": "The shared tests of the lock packages of the Leyyo platform, on Vitest (lockStoreSuite) and a fake clock: a dev dependency of tests, never of production code",
   "keywords": [
     "leyyo",
     "lock",
@@ -61,12 +61,12 @@
     "x:type": "tsc --noEmit"
   },
   "peerDependencies": {
-    "@leyyo/core": "^2.0.144",
+    "@leyyo/core": "^2.0.185",
     "@leyyo/lock": "^2.0.0",
     "vitest": "^5.0.0"
   },
   "devDependencies": {
-    "@leyyo/core": "^2.0.144",
+    "@leyyo/core": "^2.0.185",
     "@leyyo/lock": "*",
     "@leyyo/test": "^2.0.32"
   }

@@ -41,9 +41,9 @@ npm install @leyyo/core @leyyo/lock @leyyo/lock-records @leyyo/entity @leyyo/rec
 
 ```ts
 import { locks } from '@leyyo/lock';
-import { recordsLockStore } from '@leyyo/lock-records';
+import { LockRecords } from '@leyyo/lock-records';
 
-locks.use(recordsLockStore({ store: 'main' })); // once, in the setup of the application
+LockRecords.create().configure({ store: 'main' }).attach(); // once, in the setup of the application
 
 // Takes the lock, renews it while the work runs, frees it afterwards.
 await locks.withLock(
@@ -113,14 +113,33 @@ lock-t63).
 Once the store answered "held" in an acquire, a retry that runs out of the wait is a
 `LockHeldError`, not a 503: the last retry only had the time left in the wait (lock-t62).
 
-Developer errors: `leyyo.lock.no-store`, `leyyo.lock.store-set`, `leyyo.lock.invalid-key` (a key is
-1 to 191 characters), `leyyo.lock.invalid-time`, `leyyo.lock.foreign-lease`.
+Developer errors: `leyyo.lock.invalid-key` (a key is 1 to 191 characters),
+`leyyo.lock.invalid-time`, `leyyo.lock.foreign-lease`, and those of the stores below.
+
+## Stores by name
+
+The application attaches each store with the setup of its package, under a name (`main` by
+default): `LockRecords.create(name?).configure({ store, collection?, clockRefreshMs? }).attach()` of
+`@leyyo/lock-records`, `LockCache.create(name?).configure({ cache }).attach()` of
+`@leyyo/lock-cache`, or `locks.attach(name, store)` for a store of its own. `locks.acquire`,
+`tryAcquire` and `withLock` use `main`; `locks.get('audit')` gives the locks of another store, and
+`renew`, `release`, `check` and `keepAlive` of `locks` go to the store that gave the lease.
+
+Without an attached `main`, the first lock makes a memory one (`locks.attachMemory()` does it by
+hand): in `development` and `test` with the developer warning `leyyo.lock.memory`; elsewhere it is
+refused (`leyyo.lock.memory-refused`, at the start, or at the lock that made it after the start)
+unless a reason is given, `locks.attachMemory('main', { memory: { reason } })` or
+`LOCK_MEMORY_REASON`, since every pod would hold its own locks. A taken name is
+`leyyo.lock.name-taken`, another name never attached `leyyo.lock.unknown`, a name that is not
+kebab-case `leyyo.lock.invalid-name`; a setup configured twice or attached without `configure` is
+`leyyo.lock.{records|cache}.configured` / `.not-configured`.
 
 ## Config and settings
 
 | Key                               | Default                   | What it does                                          |
 | --------------------------------- | ------------------------- | ----------------------------------------------------- |
 | `LOCK_SCHEMA_ON_START`            | `SCHEMA_ON_START` of core | makes the table or collection at the start            |
+| `LOCK_MEMORY_REASON`              | none                      | lets a memory store run outside development and test  |
 | `leyyo.lock.LockSettings.leaseMs` | `30000`                   | the lease when `acquire` is given none                |
 | `leyyo.lock.LockSettings.retryMs` | `100`                     | the wait between two tries of an `acquire` that waits |
 
@@ -136,10 +155,11 @@ schema step stops there with the developer error `leyyo.record.missing-collectio
 
 ## Tests
 
-`memoryLockStore()` and `fakeLockClock()` of `@leyyo/lock-testing`:
+`locks.attachMemory()`, with `fakeLockClock()` of `@leyyo/lock-testing` for leases that end
+without waiting:
 
 ```ts
 const clock = fakeLockClock();
-locks.use(memoryLockStore({ clock }));
+locks.attachMemory('main', { clock });
 clock.advance(31_000); // every lease of 30 s ended
 ```

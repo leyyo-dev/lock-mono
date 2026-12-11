@@ -1,7 +1,9 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
   config,
+  deployment,
   DeveloperError,
+  developerWarnings,
   logger,
   schemaSteps,
   ServiceUnavailableError,
@@ -9,11 +11,16 @@ import {
   testResets,
   timeLimits,
 } from '@leyyo/core';
+import { LockMemoryConfig } from './config/lock-memory.config.ts';
 import { LockSchemaConfig } from './config/lock-schema.config.ts';
 import { LockHeldError } from './lock-held.error.ts';
 import { LockLostError } from './lock-lost.error.ts';
 import { LockSettings } from './lock.settings.ts';
-import type { LockStore } from './store.ts';
+import { memoryLockStore } from './memory-store.ts';
+import type { LockClock, LockStore } from './store.ts';
+
+/** The name of the lock store `locks` uses, and `locks.get()` answers without a name. */
+export const LOCK_DEFAULT_NAME = 'main';
 
 /**
  * A held lock: the key, its fence and how long a lease holds. Work guarded by it hands `fence` to
@@ -57,24 +64,30 @@ export interface WithLockOptions extends AcquireOptions {
 /** Stops a renewal loop; calling it again does nothing. */
 export type StopRenewal = () => void;
 
-/**
- * Locks of the process: a lease on a key, with a fence token, held in the store the application
- * attaches: `locks.use(recordsLockStore({ store: 'main' }))`, then `locks.withLock('invoice:42', work)`.
- */
-export interface Locks {
-  /** Whether a store is attached. */
-  readonly isConfigured: boolean;
+/** How a lock store is attached: the exception of a memory store. */
+export interface LockAttachOptions {
   /**
-   * Attaches the store, once, before the first lock.
-   * @throws {DeveloperError} `leyyo.lock.store-set` when a store is attached already.
+   * Lets a memory store run outside `development` and `test`, with the reason: every pod holds
+   * its own locks, so pods never exclude each other. `LOCK_MEMORY_REASON` does the same for every
+   * memory store.
    */
-  use(store: LockStore): void;
+  readonly memory?: { readonly reason: string };
+}
+
+/** How `locks.attachMemory` makes a memory store. */
+export interface LockMemoryOptions extends LockAttachOptions {
+  /** The clock of the store; `Date.now` by default, `fakeLockClock()` of `@leyyo/lock-testing` in a lease test. */
+  readonly clock?: LockClock;
+}
+
+/** What is done with locks: on the `main` store through `locks`, on another through `locks.get(name)`. */
+export interface LockOperations {
   /**
    * Takes the lock of `key`, waiting up to `waitMs` for it to come free.
    * @throws {LockHeldError} when another holder kept it for the whole wait.
    * @throws {ServiceUnavailableError} when the store does not answer within a positive wait.
-   * @throws {DeveloperError} `leyyo.lock.no-store`, `leyyo.lock.invalid-key`,
-   * `leyyo.lock.invalid-time`.
+   * @throws {DeveloperError} `leyyo.lock.invalid-key`, `leyyo.lock.invalid-time`,
+   * `leyyo.lock.memory-refused`.
    */
   acquire(key: string, options?: AcquireOptions): Promise<Lease>;
   /** Takes the lock of `key` once: the lease, or `undefined` when another holder has it. */
@@ -114,18 +127,65 @@ export interface Locks {
     work: (lease: Lease) => Promise<T>,
     options?: WithLockOptions,
   ): Promise<T>;
-  /** What the schema step `lock` would make. */
+}
+
+/** The locks of one store, by its name in `locks`. */
+export interface LockSpace extends LockOperations {
+  /** Its name in `locks`. */
+  readonly name: string;
+  /** The name of its store, for logs: `memory`, `records:main`, `cache:main`. */
+  readonly storeName: string;
+}
+
+/**
+ * Locks of the process: a lease on a key, with a fence token, held in the stores the application
+ * attaches by name: `LockRecords.create().configure({ store: 'main' }).attach()` of
+ * `@leyyo/lock-records`, then `locks.withLock('invoice:42', work)` on `main`, or
+ * `locks.get('audit').withLock(...)` on another. `renew`, `release`, `check` and `keepAlive` go
+ * to the store that gave the lease.
+ */
+export interface Locks extends LockOperations {
+  /** Whether a `main` store is attached (a memory one included). */
+  readonly isConfigured: boolean;
+  /** The names of the attached stores. */
+  readonly names: readonly string[];
+  /**
+   * The locks of a store (`main` by default). Without an attached `main`, a memory store is made
+   * for it: a developer warning in `development` and `test`, refused elsewhere without a reason.
+   * @throws {DeveloperError} `leyyo.lock.unknown` for another name never attached;
+   * `leyyo.lock.memory-refused` when the memory `main` is made after the start outside
+   * `development` and `test` without a reason.
+   */
+  get(name?: string): LockSpace;
+  /** The locks of a store, or `undefined`; makes none. */
+  find(name?: string): LockSpace | undefined;
+  /**
+   * Adds a store; the setups of the store packages call it
+   * (`LockRecords.create(name).configure({ store }).attach()`). Only the application attaches.
+   * @throws {DeveloperError} `leyyo.lock.name-taken` for a name attached before;
+   * `leyyo.lock.invalid-name` for a name that is not kebab-case.
+   */
+  attach(name: string, store: LockStore, options?: LockAttachOptions): LockSpace;
+  /**
+   * Adds a memory store (tests, scripts, one pod); `locks.get()` makes `main` so by itself.
+   * @throws {DeveloperError} the errors of `attach`.
+   */
+  attachMemory(name?: string, options?: LockMemoryOptions): LockSpace;
+  /** What the schema step `lock` would make, for every store. */
   planSchema(): Promise<readonly string[]>;
-  /** Makes the table or collection of the store, when it has one. */
+  /** Makes the table or collection of every store that has one. */
   applySchema(): Promise<void>;
   /**
-   * Opens the store, making its schema first when `LockSchemaConfig.onStart` (or
-   * `SCHEMA_ON_START`) says so; `LockHost` calls it when the application gets ready.
+   * Opens every store, making its schema first when `LockSchemaConfig.onStart` (or
+   * `SCHEMA_ON_START`) says so, a memory store checked against the environment; `LockHost` calls
+   * it when the application gets ready.
+   * @throws {DeveloperError} `leyyo.lock.memory-refused` for a memory store outside `development`
+   * and `test` without a reason.
    */
   start(): Promise<void>;
   /** Stops every renewal loop; their leases end by themselves. `LockHost` calls it at shutdown. */
   stop(): void;
-  /** Only for tests: forgets the store and stops every renewal loop. */
+  /** Only for tests: forgets every store and stops every renewal loop. */
   $testReset(): void;
 }
 
@@ -153,7 +213,13 @@ class LeaseImpl implements Lease {
   isReleased = false;
   private readonly _controller = new AbortController();
 
-  constructor(key: string, fence: number, leaseMs: number, sentAt: number) {
+  constructor(
+    readonly space: LockSpaceImpl,
+    key: string,
+    fence: number,
+    leaseMs: number,
+    sentAt: number,
+  ) {
     this.key = key;
     this.fence = fence;
     this.leaseMs = leaseMs;
@@ -179,25 +245,20 @@ interface AcquireAttempt {
   isAbandoned: boolean;
 }
 
-class LocksImpl implements Locks {
-  private _store: LockStore | undefined;
+/** The locks of one attached store. */
+class LockSpaceImpl implements LockSpace {
   private _opening: Promise<LockStore> | undefined;
   private readonly _renewing = new Set<LeaseImpl>();
 
-  get isConfigured(): boolean {
-    return this._store !== undefined;
-  }
+  constructor(
+    readonly name: string,
+    readonly store: LockStore,
+    readonly options: LockAttachOptions,
+    readonly isMemory: boolean,
+  ) {}
 
-  use(store: LockStore): void {
-    if (this._store !== undefined) {
-      throw new DeveloperError('leyyo.lock.store-set', 'Locks have a store already', {
-        current: this._store.name,
-        given: store.name,
-        hint: 'One store holds the locks of the process, so every holder of a key asks the same one.',
-        fix: 'Call locks.use(store) once, in the setup of the application.',
-      });
-    }
-    this._store = store;
+  get storeName(): string {
+    return this.store.name;
   }
 
   async acquire(key: string, options: AcquireOptions = {}): Promise<Lease> {
@@ -268,7 +329,7 @@ class LocksImpl implements Locks {
     if (fence === undefined) {
       return undefined;
     }
-    const lease = new LeaseImpl(key, fence, leaseMs, sentAt);
+    const lease = new LeaseImpl(this, key, fence, leaseMs, sentAt);
     if (!expired() && performance.now() < lease.deadline) {
       return lease;
     }
@@ -453,41 +514,24 @@ class LocksImpl implements Locks {
     return result;
   }
 
-  async planSchema(): Promise<readonly string[]> {
-    return (await this._store?.planSchema?.()) ?? [];
-  }
-
-  async applySchema(): Promise<void> {
-    await this._store?.applySchema?.();
-  }
-
-  async start(): Promise<void> {
-    const store = this._store;
-    if (store === undefined) {
-      return;
-    }
-    // Only a store with a schema of its own asks the config, so a store of a test needs none.
-    if (
-      store.applySchema !== undefined &&
-      schemaSteps.isOnStart(config.get(LockSchemaConfig).onStart)
-    ) {
-      await store.applySchema();
+  /**
+   * Opens the store, its schema made first when `isOnStart` says so (only a store with a schema
+   * of its own asks the config, so a store of a test needs none).
+   */
+  async open(isOnStart: boolean): Promise<void> {
+    if (isOnStart && this.store.applySchema !== undefined) {
+      await this.store.applySchema();
     }
     await this._open();
-    log.info('started', { store: store.name });
+    log.info('started', { locks: this.name, store: this.store.name });
   }
 
+  /** Stops every renewal loop of this store. */
   stop(): void {
     for (const lease of [...this._renewing]) {
       lease.stopRenewal?.();
     }
     this._renewing.clear();
-  }
-
-  $testReset(): void {
-    this.stop();
-    this._store = undefined;
-    this._opening = undefined;
   }
 
   /**
@@ -540,10 +584,7 @@ class LocksImpl implements Locks {
 
   /** The store, opened once; concurrent first uses share one open. */
   private _open(): Promise<LockStore> {
-    const store = this._store;
-    if (store === undefined) {
-      return Promise.reject(this._noStore());
-    }
+    const store = this.store;
     this._opening ??= store.open().then(
       () => store,
       (e: unknown) => {
@@ -569,11 +610,11 @@ class LocksImpl implements Locks {
 
   /** The lease as this package made it. */
   private _own(lease: Lease): LeaseImpl {
-    if (!(lease instanceof LeaseImpl)) {
+    if (!(lease instanceof LeaseImpl) || lease.space !== this) {
       throw new DeveloperError('leyyo.lock.foreign-lease', 'The lease was not made by locks', {
         key: lease.key,
         hint: 'A lease keeps what the process knows of it (its deadline, its renewal loop); a copy has none of it.',
-        fix: 'Pass the lease that locks.acquire, tryAcquire or withLock gave.',
+        fix: 'Pass the lease that acquire, tryAcquire or withLock gave, to the locks of the same store (locks routes it there itself).',
       });
     }
     return lease;
@@ -611,12 +652,220 @@ class LocksImpl implements Locks {
     }
     return value;
   }
+}
 
-  private _noStore(): DeveloperError {
-    return new DeveloperError('leyyo.lock.no-store', 'Locks have no store', {
-      hint: 'Locks are held in a store the application attaches, so every pod asks the same one.',
-      fix: "import { recordsLockStore } from '@leyyo/lock-records';\nlocks.use(recordsLockStore({ store: 'main' }));\nIn a test: locks.use(memoryLockStore()) of @leyyo/lock-testing.",
+const NAME = /^[a-z][a-z0-9-]{0,62}$/;
+
+class LocksImpl implements Locks {
+  private readonly _spaces = new Map<string, LockSpaceImpl>();
+  /** Set by `start`: a memory store made since is checked when it is made, and opened then. */
+  private _isStarted = false;
+
+  get isConfigured(): boolean {
+    return this._spaces.has(LOCK_DEFAULT_NAME);
+  }
+
+  get names(): readonly string[] {
+    return [...this._spaces.keys()];
+  }
+
+  get(name = LOCK_DEFAULT_NAME): LockSpace {
+    return this._get(name);
+  }
+
+  find(name = LOCK_DEFAULT_NAME): LockSpace | undefined {
+    return this._spaces.get(name);
+  }
+
+  attach(name: string, store: LockStore, options: LockAttachOptions = {}): LockSpace {
+    return this._add(name, store, options, false);
+  }
+
+  attachMemory(name = LOCK_DEFAULT_NAME, options: LockMemoryOptions = {}): LockSpace {
+    const { clock, ...attach } = options;
+    return this._add(name, memoryLockStore(clock === undefined ? {} : { clock }), attach, true);
+  }
+
+  acquire(key: string, options?: AcquireOptions): Promise<Lease> {
+    return this._main().then((space) => space.acquire(key, options));
+  }
+
+  tryAcquire(key: string, options?: Omit<AcquireOptions, 'waitMs'>): Promise<Lease | undefined> {
+    return this._main().then((space) => space.tryAcquire(key, options));
+  }
+
+  renew(lease: Lease, leaseMs?: number): Promise<void> {
+    return this._spaceOf(lease).renew(lease, leaseMs);
+  }
+
+  release(lease: Lease): Promise<void> {
+    return this._spaceOf(lease).release(lease);
+  }
+
+  check(lease: Lease): Promise<void> {
+    return this._spaceOf(lease).check(lease);
+  }
+
+  keepAlive(lease: Lease, everyMs?: number): StopRenewal {
+    return this._spaceOf(lease).keepAlive(lease, everyMs);
+  }
+
+  withLock<T>(
+    key: string,
+    work: (lease: Lease) => Promise<T>,
+    options?: WithLockOptions,
+  ): Promise<T> {
+    return this._main().then((space) => space.withLock(key, work, options));
+  }
+
+  async planSchema(): Promise<readonly string[]> {
+    const lines: string[] = [];
+    for (const store of this._stores()) {
+      lines.push(...((await store.planSchema?.()) ?? []));
+    }
+    return lines;
+  }
+
+  async applySchema(): Promise<void> {
+    for (const store of this._stores()) {
+      await store.applySchema?.();
+    }
+  }
+
+  async start(): Promise<void> {
+    const spaces = [...this._spaces.values()];
+    for (const space of spaces) {
+      if (space.isMemory) {
+        this._checkMemory(space);
+      }
+    }
+    this._isStarted = true;
+    // Only a store with a schema of its own asks the config, so a store of a test needs none.
+    const hasSchema = spaces.some((s) => s.store.applySchema !== undefined);
+    const isOnStart = hasSchema && schemaSteps.isOnStart(config.get(LockSchemaConfig).onStart);
+    for (const space of spaces) {
+      await space.open(isOnStart);
+    }
+  }
+
+  stop(): void {
+    for (const space of this._spaces.values()) {
+      space.stop();
+    }
+  }
+
+  $testReset(): void {
+    this.stop();
+    this._spaces.clear();
+    this._isStarted = false;
+  }
+
+  /** The `main` store as a promise, so a refused memory `main` rejects like every lock call. */
+  private _main(): Promise<LockSpaceImpl> {
+    // A throw in the executor rejects the promise.
+    return new Promise((resolve) => {
+      resolve(this._get(LOCK_DEFAULT_NAME));
     });
+  }
+
+  private _get(name: string): LockSpaceImpl {
+    const found = this._spaces.get(name);
+    if (found !== undefined) {
+      return found;
+    }
+    if (name !== LOCK_DEFAULT_NAME) {
+      throw new DeveloperError('leyyo.lock.unknown', `No lock store ${name}`, {
+        name,
+        known: this.names,
+        fix: `Attach it at start, e.g. LockRecords.create('${name}').configure({ store: 'main' }).attach() of @leyyo/lock-records.`,
+      });
+    }
+    return this._add(name, memoryLockStore(), {}, true);
+  }
+
+  /** The store that gave the lease. */
+  private _spaceOf(lease: Lease): LockSpaceImpl {
+    if (!(lease instanceof LeaseImpl)) {
+      throw new DeveloperError('leyyo.lock.foreign-lease', 'The lease was not made by locks', {
+        key: lease.key,
+        hint: 'A lease keeps what the process knows of it (its deadline, its renewal loop); a copy has none of it.',
+        fix: 'Pass the lease that locks.acquire, tryAcquire or withLock gave.',
+      });
+    }
+    return lease.space;
+  }
+
+  private _add(
+    name: string,
+    store: LockStore,
+    options: LockAttachOptions,
+    isMemory: boolean,
+  ): LockSpaceImpl {
+    if (!NAME.test(name)) {
+      throw new DeveloperError(
+        'leyyo.lock.invalid-name',
+        `The lock store name ${name} is not kebab-case`,
+        {
+          name,
+          fix: "Name it in lowercase kebab-case, e.g. 'audit'.",
+        },
+      );
+    }
+    if (this._spaces.has(name)) {
+      throw new DeveloperError(
+        'leyyo.lock.name-taken',
+        `The lock store ${name} is attached already`,
+        {
+          name,
+          store: store.name,
+          hint: 'One store holds the locks of a name, so every holder of a key asks the same one.',
+          fix: 'Attach each lock store once, with a name of its own.',
+        },
+      );
+    }
+    const space = new LockSpaceImpl(name, store, options, isMemory);
+    if (this._isStarted && isMemory) {
+      // Made after the start (a memory `main` made by its first lock): checked here, so a refused
+      // one fails the call that made it and is never kept.
+      this._checkMemory(space);
+    }
+    this._spaces.set(name, space);
+    return space;
+  }
+
+  /** A warning in `development` and `test`, a reason everywhere else. */
+  private _checkMemory(space: LockSpaceImpl): void {
+    const environment = deployment.environment;
+    if (environment === 'development' || environment === 'test') {
+      developerWarnings.warn('leyyo.lock.memory', `The locks of ${space.name} are held in memory`, {
+        locks: space.name,
+        hint: 'A memory store holds the locks of one process: pods never exclude each other; outside development and test it needs a reason.',
+        fix: `Attach a store: LockRecords.create('${space.name}').configure({ store: 'main' }).attach() of @leyyo/lock-records, or LockCache.create('${space.name}').configure({ cache: 'main' }).attach() of @leyyo/lock-cache.`,
+      });
+      return;
+    }
+    const reason = space.options.memory?.reason ?? config.get(LockMemoryConfig).reason;
+    if (reason === undefined || reason.trim() === '') {
+      throw new DeveloperError(
+        'leyyo.lock.memory-refused',
+        `The locks of ${space.name} would be held in memory in ${environment}`,
+        {
+          locks: space.name,
+          environment,
+          hint: 'A memory store holds the locks of one process, so two pods take the same key at once; it runs outside development and test only with a stated reason (one pod, a demo).',
+          fix: `Attach a store (LockRecords.create('${space.name}').configure({ store: 'main' }).attach()), or state why memory is fine: locks.attachMemory('${space.name}', { memory: { reason: '...' } }) or LOCK_MEMORY_REASON.`,
+        },
+      );
+    }
+    developerWarnings.warn(
+      'leyyo.lock.memory.exception',
+      `The locks of ${space.name} are held in memory in ${environment}`,
+      { locks: space.name, environment, reason },
+    );
+  }
+
+  private _stores(): LockStore[] {
+    return [...this._spaces.values()].filter((s) => !s.isMemory).map((s) => s.store);
   }
 }
 

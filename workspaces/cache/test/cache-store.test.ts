@@ -5,8 +5,10 @@ import { cache, type CacheBase } from '@leyyo/cache';
 import { CacheMemory } from '@leyyo/cache/testing';
 import { CacheIoredis } from '@leyyo/cache-ioredis';
 import { CacheRedis } from '@leyyo/cache-redis';
+import { locks } from '@leyyo/lock';
+import { LockCache } from '@leyyo/lock-cache';
 import { lockStoreSuite } from '@leyyo/lock-testing/suite';
-import { cacheLockStore } from '@leyyo/lock-cache';
+import { cacheLockStore } from '../src/cache-store.ts';
 
 /** A driver of the leyyo catalog: its env prefix and how it is attached. */
 interface DriverCase {
@@ -79,5 +81,26 @@ describe('opening', () => {
       cacheLockStore('nope').open(),
       testMatch.error({ code: 'leyyo.lock.cache.not-found' }),
     );
+  });
+});
+
+describe('LockCache', () => {
+  afterEach(() => {
+    locks.$testReset();
+  });
+
+  test('[lock-t69] is configured once before it attaches, and attaches under its name', () => {
+    assert.throws(
+      () => LockCache.create().attach(),
+      testMatch.error({ code: 'leyyo.lock.cache.not-configured' }),
+    );
+    const setup = LockCache.create('jobs').configure({ cache: 'main' });
+    assert.throws(
+      () => setup.configure({ cache: 'main' }),
+      testMatch.error({ code: 'leyyo.lock.cache.configured' }),
+    );
+    const jobs = setup.attach();
+    assert.equal(locks.get('jobs'), jobs);
+    assert.equal(jobs.storeName, 'cache:main');
   });
 });

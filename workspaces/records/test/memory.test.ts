@@ -2,16 +2,17 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { afterEach, beforeAll, beforeEach, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { config, SchemaConfig } from '@leyyo/core';
-import { testTool } from '@leyyo/core/testing';
+import { testMatch, testTool } from '@leyyo/core/testing';
 import { recordStores, type RecordStore } from '@leyyo/record';
 import { MemoryRecordStore } from '@leyyo/record/testing';
 import { LockSchemaConfig, locks } from '@leyyo/lock';
 import { lockStoreSuite } from '@leyyo/lock-testing/suite';
 import {
-  recordsLockStore,
+  LockRecords,
   type RecordsLockStore,
   type RecordsLockStoreOptions,
 } from '@leyyo/lock-records';
+import { recordsLockStore } from '../src/records-lock-store.ts';
 
 let count = 0;
 
@@ -37,7 +38,7 @@ async function memoryRecordStore(clock?: () => number): Promise<RecordStore> {
 
 /** A records store, its schema made and opened, on a new memory record store. */
 async function memoryStore(
-  options: RecordsLockStoreOptions = {},
+  options: Omit<RecordsLockStoreOptions, 'store'> = {},
   clock?: () => number,
 ): Promise<RecordsLockStore> {
   const entity = await memoryRecordStore(clock);
@@ -84,7 +85,6 @@ describe('the records lock store', () => {
     const store = await memoryStore({ clockRefreshMs: 0 }, clock.now);
     assert.equal(store.name, `records:lock-${String(count)}`);
     assert.equal(store.records.table, 'leyyo_lock_leases');
-    assert.equal(recordsLockStore().name, 'records:main');
     assert.equal(await store.acquire('invoice:42', 1000), 1);
     const held = await store.records.collection.get('invoice:42');
     assert.deepEqual(held?.value, { fence: 1, heldUntil: clock.now() + 1000 });
@@ -125,7 +125,7 @@ describe('the records lock store', () => {
   test('[lock-t43] the schema step lock plans and makes the collection, again without harm', async () => {
     const entity = await memoryRecordStore();
     const store = recordsLockStore({ store: entity.name });
-    locks.use(store);
+    locks.attach('main', store);
     assert.deepEqual(await locks.planSchema(), ['collection leyyo_lock_leases']);
     await locks.applySchema();
     await locks.applySchema();
@@ -151,9 +151,8 @@ describe('the records lock store', () => {
 
   test('[lock-t45] locks runs on it: withLock hands each holder a higher fence', async () => {
     const entity = await memoryRecordStore();
-    const store = recordsLockStore({ store: entity.name });
-    await store.applySchema();
-    locks.use(store);
+    LockRecords.create().configure({ store: entity.name }).attach();
+    await locks.applySchema();
     await locks.start();
     const first = await locks.withLock('relay:outbox', (lease) => Promise.resolve(lease.fence), {
       leaseMs: 1000,
@@ -164,6 +163,28 @@ describe('the records lock store', () => {
     assert.equal(first, 1);
     assert.equal(second, 2);
     locks.stop();
+  });
+
+  test('[lock-t68] LockRecords is configured once before it attaches, under a name of its own and a collection', async () => {
+    const entity = await memoryRecordStore();
+    assert.throws(
+      () => LockRecords.create('audit').attach(),
+      testMatch.error({ code: 'leyyo.lock.records.not-configured' }),
+    );
+    const setup = LockRecords.create('audit').configure({ store: entity.name });
+    assert.throws(
+      () => setup.configure({ store: entity.name }),
+      testMatch.error({ code: 'leyyo.lock.records.configured' }),
+    );
+    const audit = setup.attach();
+    assert.equal(locks.get('audit'), audit);
+    assert.equal(audit.storeName, `records:${entity.name}`);
+    assert.throws(
+      () => LockRecords.create('audit').configure({ store: entity.name }).attach(),
+      testMatch.error({ code: 'leyyo.lock.name-taken' }),
+    );
+    const own = recordsLockStore({ store: entity.name, collection: 'audit_leases' });
+    assert.equal(own.records.table, 'leyyo_lock_audit_leases');
   });
 
   test('[lock-t46] LOCK_SCHEMA_ON_START false keeps open from making the collection in development and test; unset falls back to SCHEMA_ON_START', async () => {

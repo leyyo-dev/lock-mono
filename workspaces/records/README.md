@@ -46,9 +46,11 @@ npm install @leyyo/lock @leyyo/lock-records @leyyo/record
 
 ```ts
 import { locks } from '@leyyo/lock';
-import { recordsLockStore } from '@leyyo/lock-records';
+import { LockRecords } from '@leyyo/lock-records';
 
-locks.use(recordsLockStore({ store: 'main' })); // the record store, by name
+LockRecords.create().configure({ store: 'main' }).attach(); // the record store, by name
+// Another lock store, in a collection of its own: locks.get('audit').withLock(...)
+LockRecords.create('audit').configure({ store: 'main', collection: 'audit_leases' }).attach();
 ```
 
 ## Schema

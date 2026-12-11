@@ -18,19 +18,26 @@ A lease on a key that many pods share: one holder at a time, a lease that ends b
 
 ## 2. Packages
 
-| Workspace            | Package               | Role                                                                                      |
-| -------------------- | --------------------- | ----------------------------------------------------------------------------------------- |
-| `workspaces/base`    | `@leyyo/lock`         | `locks` (acquire, renew, release, check, keepAlive, withLock), the store contract, errors |
-| `workspaces/testing` | `@leyyo/lock-testing` | the memory store and the fake clock; `lockStoreSuite` under `/suite` (Vitest)             |
-| `workspaces/records` | `@leyyo/lock-records` | the collection `lock.leases` (`leyyo_lock_leases`) on any record store, by revision       |
-| `workspaces/cache`   | `@leyyo/lock-cache`   | Redis `SET NX PX` and scripts, on a connection of `@leyyo/cache`                          |
+| Workspace            | Package               | Role                                                                                                        |
+| -------------------- | --------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `workspaces/base`    | `@leyyo/lock`         | `locks` (acquire, renew, release, check, keepAlive, withLock), the store contract, errors, the memory store |
+| `workspaces/testing` | `@leyyo/lock-testing` | the fake clock; `lockStoreSuite` under `/suite` (Vitest)                                                    |
+| `workspaces/records` | `@leyyo/lock-records` | the collection `lock.leases` (`leyyo_lock_leases`) on any record store, by revision                         |
+| `workspaces/cache`   | `@leyyo/lock-cache`   | Redis `SET NX PX` and scripts, on a connection of `@leyyo/cache`                                            |
 
 `@leyyo/lock` and `@leyyo/lock-testing` are stable (2.0.x, the user, 2026-12-07: a package that is
-no driver is stable); the stores are experimental drivers (0.x). The application attaches its store
-and names it: `recordsLockStore({ store: 'billing' })` names a record store,
-`cacheLockStore('main')` a Redis connection, by name, token or the connection itself
-(`g:prv.6.3`); this repository is no data source area (`dsr` does not apply), so it has no driver
-config classes of its own.
+no driver is stable); the stores are experimental drivers (0.x). The application attaches its stores
+by name with the setups of the store convention (common-mono `docs/stores.md`, lock-47):
+`LockRecords.create(name?).configure({ store: 'billing' }).attach()` names a record store,
+`LockCache.create(name?).configure({ cache: 'main' }).attach()` a Redis connection, by name, token
+or the connection itself (`g:prv.6.3`); this repository is no data source area (`dsr` does not
+apply), so it has no driver config classes of its own. `locks` keeps the stores by name: its own
+calls use `main`, `locks.get(name)` another; a lease remembers its store. Without an attached
+`main` the first lock makes a memory one, with a developer warning in `development` and `test`,
+refused elsewhere without a reason (`LOCK_MEMORY_REASON`), as the outbox does. The memory store
+lives in `@leyyo/lock` for that; `@leyyo/lock-testing` keeps the fake clock and the suite.
+`locks.use`, `recordsLockStore` and `cacheLockStore` of the public API are gone (no deprecation
+before the first npm release).
 
 `@leyyo/lock-sql` and `@leyyo/lock-document` (0.1.0, on Verdaccio only, released and replaced on
 2026-12-02) are deleted: nothing outside this repository depended on them, so they get no
@@ -39,7 +46,7 @@ deprecation; section 8 says why.
 ## 3. The API
 
 ```ts
-locks.use(recordsLockStore({ store: 'main' }));
+LockRecords.create().configure({ store: 'main' }).attach();
 const lease = await locks.acquire('invoice:42', { leaseMs: 10_000, waitMs: 2_000 });
 lease.key;
 lease.fence;
@@ -100,9 +107,9 @@ at submission, even when another renewal extends the lease during the read.
 ## 5. The records store
 
 Built on 2026-12-02 (common-mono todo entity-681, the first user of the record layer after
-caller-idempotency). `recordsLockStore({ store, clockRefreshMs? })` defines
-`RecordCollection.define({ namespace: 'lock', name: 'leases', store })`, written
-`leyyo_lock_leases`: one record per key, its body `{ fence, heldUntil }` in epoch milliseconds by
+caller-idempotency). `LockRecords.configure({ store, collection?, clockRefreshMs? })` defines
+`RecordCollection.define({ namespace: 'lock', name: collection ?? 'leases', store })`, written
+`leyyo_lock_leases` by default: one record per key, its body `{ fence, heldUntil }` in epoch milliseconds by
 the store's clock, `heldUntil: 0` once released. No TTL and no index: a record stays after a
 release so the fence of its key only rises, and every call reads one key.
 

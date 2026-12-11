@@ -24,12 +24,12 @@ Locks of the Leyyo platform: a lease on a key with a fence token, renewed while 
 
 Workspaces (each versions on its own; base and testing stable, the stores experimental drivers):
 
-- `workspaces/base`: `@leyyo/lock`, the base package: `locks`, the store contract, the errors (`x-be-component`).
-- `workspaces/testing`: `@leyyo/lock-testing`, the memory store, the fake clock and the shared store
+- `workspaces/base`: `@leyyo/lock`, the base package: `locks`, the store contract, the memory store, the errors (`x-be-component`).
+- `workspaces/testing`: `@leyyo/lock-testing`, the fake clock and the shared store
   tests on Vitest, a dev dependency of tests only (`x-be-component`).
-- `workspaces/records`: `@leyyo/lock-records`, the store on the system records of
+- `workspaces/records`: `@leyyo/lock-records`, `LockRecords`: the store on the system records of
   `@leyyo/record`, on any record store (`x-be-component`).
-- `workspaces/cache`: `@leyyo/lock-cache`, the store on a Redis connection of `@leyyo/cache` (`x-be-component`).
+- `workspaces/cache`: `@leyyo/lock-cache`, `LockCache`: the store on a Redis connection of `@leyyo/cache` (`x-be-component`).
 
 The design is in [docs/design.md](docs/design.md), the use cases in [docs/use-cases.md](docs/use-cases.md).
 

@@ -44,9 +44,11 @@ npm install @leyyo/lock @leyyo/lock-cache @leyyo/cache @leyyo/cache-redis
 
 ```ts
 import { locks } from '@leyyo/lock';
-import { cacheLockStore } from '@leyyo/lock-cache';
+import { LockCache } from '@leyyo/lock-cache';
 
-locks.use(cacheLockStore('main')); // a name in cache, a DI token or the connection itself
+// A name in cache, a DI token or the connection itself; `LockCache.create('jobs')` for a store
+// other than `main`, read with `locks.get('jobs')`.
+LockCache.create().configure({ cache: 'main' }).attach();
 ```
 
 ## How it works

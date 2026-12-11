@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.11 (2026-12-11)
+
+lock: stores on the create/configure/attach convention
+
 ## 0.1.10 (2026-12-07)
 
 Docs: RECORD_TABLE_PREFIX, the new name of the record table prefix

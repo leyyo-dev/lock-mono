@@ -1,10 +1,18 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterEach, describe, onTestFinished, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { logger, ServiceUnavailableError, settings, timeLimits } from '@leyyo/core';
+import { logger, ServiceUnavailableError, settings, testResets, timeLimits } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
-import { type Lease, LockHeldError, LockLostError, locks, type LockStore } from '@leyyo/lock';
-import { fakeLockClock, memoryLockStore } from '@leyyo/lock-testing';
+import {
+  type Lease,
+  LockHeldError,
+  LockHost,
+  LockLostError,
+  locks,
+  type LockStore,
+  memoryLockStore,
+} from '@leyyo/lock';
+import { fakeLockClock } from '@leyyo/lock-testing';
 
 afterEach(() => {
   locks.$testReset();
@@ -15,7 +23,7 @@ afterEach(() => {
 const attach = (): { store: LockStore; clock: ReturnType<typeof fakeLockClock> } => {
   const clock = fakeLockClock();
   const store = memoryLockStore({ clock });
-  locks.use(store);
+  locks.attach('main', store);
   return { store, clock };
 };
 
@@ -190,8 +198,7 @@ describe('acquire', () => {
     assert.equal(error.params['key'], 'a');
   });
 
-  test('[lock-t18] refuses a bad key, a bad lease and a missing store with developer errors', async () => {
-    await assert.rejects(locks.acquire('a'), testMatch.error({ code: 'leyyo.lock.no-store' }));
+  test('[lock-t18] refuses a bad key, a bad lease and a taken store name with developer errors', async () => {
     attach();
     await assert.rejects(locks.acquire(''), testMatch.error({ code: 'leyyo.lock.invalid-key' }));
     await assert.rejects(
@@ -204,9 +211,9 @@ describe('acquire', () => {
     );
     assert.throws(
       () => {
-        locks.use(memoryLockStore());
+        locks.attach('main', memoryLockStore());
       },
-      testMatch.error({ code: 'leyyo.lock.store-set' }),
+      testMatch.error({ code: 'leyyo.lock.name-taken' }),
     );
   });
 });
@@ -375,7 +382,7 @@ describe('a stale holder', () => {
   test('[lock-t20] a lease that passed by the clock of the process is lost without asking the store', async () => {
     const asked: string[] = [];
     const store = memoryLockStore();
-    locks.use({
+    locks.attach('main', {
       ...store,
       name: 'counting',
       open: () => store.open(),
@@ -630,7 +637,7 @@ describe('withLock and keepAlive', () => {
   });
 
   test('[lock-t23] the renewal loop holds the key past its first lease while the work runs', async () => {
-    locks.use(memoryLockStore());
+    locks.attachMemory();
     const result = await locks.withLock(
       'a',
       async (lease) => {
@@ -670,5 +677,67 @@ describe('withLock and keepAlive', () => {
       ),
       LockLostError,
     );
+  });
+});
+
+describe('stores by name', () => {
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await testResets.$testRun();
+  });
+
+  test('[lock-t64] without an attached main a memory main is made in test; another name must be attached', async () => {
+    const lease = await locks.acquire('a');
+    assert.equal(locks.get().storeName, 'memory');
+    assert.equal(locks.isConfigured, true);
+    await locks.release(lease);
+    assert.throws(() => locks.get('audit'), testMatch.error({ code: 'leyyo.lock.unknown' }));
+    assert.throws(
+      () => locks.attach('Audit', memoryLockStore()),
+      testMatch.error({ code: 'leyyo.lock.invalid-name' }),
+    );
+  });
+
+  test('[lock-t65] stores of two names hold their keys apart; a lease goes back to the store that gave it', async () => {
+    locks.attachMemory();
+    const audit = locks.attachMemory('audit');
+    assert.equal(locks.get('audit'), audit);
+    testMatch.same(locks.names, ['main', 'audit']);
+    const main = await locks.acquire('a');
+    const other = await audit.acquire('a');
+    await locks.release(other);
+    await assert.rejects(
+      audit.release(main),
+      testMatch.error({ code: 'leyyo.lock.foreign-lease' }),
+    );
+    await locks.release(main);
+  });
+
+  test('[lock-t66] a memory store outside development and test needs a reason', async () => {
+    vi.stubEnv('DEPLOY_ENV', 'production');
+    locks.attachMemory();
+    await assert.rejects(
+      testTool.lifecycle([LockHost]).start(),
+      testMatch.error({ code: 'leyyo.lock.memory-refused' }),
+    );
+    await testResets.$testRun();
+    locks.attachMemory('main', { memory: { reason: 'one pod' } });
+    const lifecycle = testTool.lifecycle([LockHost]);
+    await lifecycle.start();
+    await lifecycle.stop();
+  });
+
+  test('[lock-t67] a memory main made by a lock after the start in production fails that lock', async () => {
+    vi.stubEnv('DEPLOY_ENV', 'production');
+    const lifecycle = testTool.lifecycle([LockHost]);
+    await lifecycle.start();
+    onTestFinished(async () => {
+      await lifecycle.stop();
+    });
+    await assert.rejects(
+      locks.acquire('a'),
+      testMatch.error({ code: 'leyyo.lock.memory-refused' }),
+    );
+    assert.equal(locks.find(), undefined, 'a refused main is not kept');
   });
 });
