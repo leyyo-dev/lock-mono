@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.12 (2026-12-11)
+
+lock: raise the lock floor of records and cache
+
 ## 0.1.11 (2026-12-11)
 
 lock: stores on the create/configure/attach convention
