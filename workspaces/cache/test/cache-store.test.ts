@@ -8,6 +8,7 @@ import { CacheRedis } from '@leyyo/cache-redis';
 import { locks } from '@leyyo/lock';
 import { LockCache } from '@leyyo/lock-cache';
 import { lockStoreSuite } from '@leyyo/lock-testing/suite';
+import { vitestKit } from '@leyyo/test/vitest';
 import { cacheLockStore } from '../src/cache-store.ts';
 
 /** A driver of the leyyo catalog: its env prefix and how it is attached. */
@@ -45,17 +46,21 @@ afterAll(async () => {
 
 for (const driver of DRIVERS) {
   const url = testTool.envOf(driver.prefix)['url'];
-  if (url === undefined) {
-    continue;
-  }
-  lockStoreSuite(driver.name, async () => {
-    count++;
-    const name = `lock-${driver.name}-${String(count)}`;
-    const connection = driver.attach(name, url, `${name}-${Date.now().toString(36)}`);
-    opened.push(connection);
-    const store = cacheLockStore(connection);
-    await store.open();
-    return { store };
+  describe.skipIf(url === undefined)(`cache locks on ${driver.name}`, () => {
+    vitestKit.useRealRun({
+      package: '@leyyo/lock-cache',
+      target: 'Redis 8 (redis:8)',
+      kind: 'container',
+    });
+    lockStoreSuite(driver.name, async () => {
+      count++;
+      const name = `lock-${driver.name}-${String(count)}`;
+      const connection = driver.attach(name, url ?? '', `${name}-${Date.now().toString(36)}`);
+      opened.push(connection);
+      const store = cacheLockStore(connection);
+      await store.open();
+      return { store };
+    });
   });
 }
 

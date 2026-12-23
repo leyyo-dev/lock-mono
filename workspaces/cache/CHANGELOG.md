@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.8 (2026-12-23)
+
+tests: real-run records in the remaining suites, a describe per server, targets that name the sandbox (site-33)
+
 ## 0.1.7 (2026-12-11)
 
 lock: raise the lock floor of records and cache
