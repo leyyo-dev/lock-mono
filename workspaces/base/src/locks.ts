@@ -1,6 +1,8 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
+  type AttachWatch,
   config,
+  createAttachWatch,
   deployment,
   DeveloperError,
   developerWarnings,
@@ -185,6 +187,14 @@ export interface Locks extends LockOperations {
    * and `test` without a reason.
    */
   start(): Promise<void>;
+  /**
+   * Waits for the stores attached since `start`, whose open began as they were attached; `LockHost`
+   * calls it with the checks of the start (`verify`), so a store attached inside a hook of the
+   * start that cannot open stops the start, as in `start`. One attached while the application
+   * runs is opened at once, its failure logged as an error, and its next lock tries again.
+   * @throws {unknown} what the open of such a store threw.
+   */
+  startLate(): Promise<void>;
   /** Stops every renewal loop; their leases end by themselves. `LockHost` calls it at shutdown. */
   stop(): void;
   /** Only for tests: forgets every store and stops every renewal loop. */
@@ -528,10 +538,11 @@ class LockSpaceImpl implements LockSpace {
    * of its own asks the config, so a store of a test needs none).
    */
   async open(isOnStart: boolean): Promise<void> {
-    if (isOnStart && this.store.applySchema !== undefined) {
-      await this.store.applySchema();
+    if (isOnStart && this._opening !== undefined) {
+      // Opened by a lock taken before the start: the schema is made all the same.
+      await this.store.applySchema?.();
     }
-    await this._open();
+    await this._open(isOnStart);
     log.info('started', { locks: this.name, store: this.store.name });
   }
 
@@ -591,10 +602,17 @@ class LockSpaceImpl implements LockSpace {
     }
   }
 
-  /** The store, opened once; concurrent first uses share one open. */
-  private _open(): Promise<LockStore> {
+  /**
+   * The store, opened once; concurrent first uses share one open. With `isOnStart` its schema is
+   * made first, inside the same promise: a lock taken while a store attached late is being opened
+   * waits for the table too.
+   */
+  private _open(isOnStart = false): Promise<LockStore> {
     const store = this.store;
-    this._opening ??= store.open().then(
+    const schema = isOnStart ? store.applySchema?.bind(store) : undefined;
+    this._opening ??= (
+      schema === undefined ? store.open() : schema().then(() => store.open())
+    ).then(
       () => store,
       (e: unknown) => {
         this._opening = undefined;
@@ -669,11 +687,15 @@ class LocksImpl implements Locks {
   private readonly _spaces = new Map<string, LockSpaceImpl>();
   /** Set by `start`: a memory store made since is checked when it is made, and opened then. */
   private _isStarted = false;
+  /** Between `start` and `stop`: a store attached meanwhile is opened as it is attached. */
+  private _isOpening = false;
   /** The memory stores that passed the check: each is checked, and logged, once. */
   private readonly _memoryChecked = new WeakSet<LockSpaceImpl>();
   private readonly _ensureMemory = (space: LockSpaceImpl): void => {
     this._checkMemory(space);
   };
+  /** The opens of the stores attached since `start` (`createAttachWatch` of `@leyyo/core`). */
+  private readonly _watch: AttachWatch<LockSpaceImpl> = createAttachWatch<LockSpaceImpl>();
 
   get isConfigured(): boolean {
     return this._spaces.has(LOCK_DEFAULT_NAME);
@@ -753,16 +775,23 @@ class LocksImpl implements Locks {
         this._checkMemory(space);
       }
     }
+    // From here on a store is opened as it is attached (record-39).
+    this._watch.begin();
     this._isStarted = true;
-    // Only a store with a schema of its own asks the config, so a store of a test needs none.
-    const hasSchema = spaces.some((s) => s.store.applySchema !== undefined);
-    const isOnStart = hasSchema && schemaSteps.isOnStart(config.get(LockSchemaConfig).onStart);
+    this._isOpening = true;
     for (const space of spaces) {
-      await space.open(isOnStart);
+      await space.open(this._isOnStart(space));
     }
   }
 
+  async startLate(): Promise<void> {
+    await this._watch.settle();
+  }
+
   stop(): void {
+    // A store attached from here on waits for the next start, or for its first lock.
+    this._isOpening = false;
+    this._watch.unwatch();
     for (const space of this._spaces.values()) {
       space.stop();
     }
@@ -772,6 +801,35 @@ class LocksImpl implements Locks {
     this.stop();
     this._spaces.clear();
     this._isStarted = false;
+    this._watch.$testReset();
+  }
+
+  /**
+   * Whether the start makes the schema of the store first. Only a store with a schema of its own
+   * asks the config, so a store of a test needs none.
+   */
+  private _isOnStart(space: LockSpaceImpl): boolean {
+    return (
+      space.store.applySchema !== undefined &&
+      schemaSteps.isOnStart(config.get(LockSchemaConfig).onStart)
+    );
+  }
+
+  /**
+   * Opens a store attached after `start` as the start opens the others, its schema first where the
+   * config says so. `startLate` waits for it during the start; after it a failure is logged as an
+   * error, never thrown into the caller of `attach()`, and the next lock of the store tries again.
+   */
+  private _openLate(space: LockSpaceImpl): void {
+    // Begun before `attach()` returns, so a lock taken right after it waits for this open; what
+    // the config throws rejects it like a failed open.
+    const opening = (async (): Promise<void> => space.open(this._isOnStart(space)))();
+    this._watch.late(opening, (e) => {
+      log.error('a lock store attached after the start failed to open', e, {
+        locks: space.name,
+        store: space.store.name,
+      });
+    });
   }
 
   /** The `main` store as a promise, so a refused memory `main` rejects like every lock call. */
@@ -854,6 +912,9 @@ class LocksImpl implements Locks {
       this._checkMemory(space);
     }
     this._spaces.set(name, space);
+    if (this._isOpening) {
+      this._openLate(space);
+    }
     return space;
   }
 

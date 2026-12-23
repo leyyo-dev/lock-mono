@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.7 (2026-12-24)
+
+a store attached after the start is opened as it is attached (record-39)
+
 ## 2.0.6 (2026-12-23)
 
 the memory reason: a blank option no longer hides the variable, and the first use checks a store that no start checked (prd.12)

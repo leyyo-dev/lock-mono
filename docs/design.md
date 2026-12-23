@@ -89,6 +89,22 @@ extends ConflictError` (409) when the lease ended or another holder took the key
 - **Lifecycle.** `LockHost` opens the store at ready (its schema first where the config says so)
   and stops the renewal loops at shutdown; leases still held then end by themselves. The schema
   step `lock` of `leyyo run core.schema` makes the collection (`ensure()` of the record layer).
+- **A store attached after the start** (record-39, built 2026-12-23). Before, `locks.start()`
+  opened the stores attached by then and nothing else: one attached inside a ready hook after the
+  host's, or while the application runs, was neither opened nor reported, and in `development`
+  and `test` its table was never made, so its first lock failed with
+  `leyyo.record.missing-collection`. Now `locks` opens such a store as it is attached, the way
+  the start does: its schema first where `LOCK_SCHEMA_ON_START` / `SCHEMA_ON_START` says so, then
+  `open()`, both inside the one open of the store, so a lock taken meanwhile waits for the table
+  too. The opens are kept by a watch of `@leyyo/core` (`createAttachWatch`): `LockHost.startLate`
+  (`verify`) waits for those begun inside the start, and one that cannot open stops the start as
+  `LockHost.start` does; after the start a failure is logged as an error (`a lock store attached
+after the start failed to open`), never thrown into the caller of `attach()`, and the next lock
+  of the store opens it again. The memory check (prd.12) of a memory store attached late stays
+  where it was, at the attach. `locks.stop()` ends it: a store attached after the shutdown waits
+  for its first lock. No store keeps a connection of its own: the records store goes through the
+  record store of its name, and the Redis store calls `connect()` of the cache connection only
+  while it is not connected, which shares the open the cache's host began (lock-t78 to lock-t80).
 
 ## 4. Clocks
 
