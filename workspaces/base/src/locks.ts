@@ -153,8 +153,9 @@ export interface Locks extends LockOperations {
    * The locks of a store (`main` by default). Without an attached `main`, a memory store is made
    * for it: a developer warning in `development` and `test`, refused elsewhere without a reason.
    * @throws {DeveloperError} `leyyo.lock.unknown` for another name never attached;
-   * `leyyo.lock.memory-refused` when the memory `main` is made after the start outside
-   * `development` and `test` without a reason.
+   * `leyyo.lock.memory-refused` when the memory `main` is made here outside `development` and
+   * `test` without a reason (once the config is loaded; before it the check waits for the start
+   * or the first acquire). A refused `main` is not kept.
    */
   get(name?: string): LockSpace;
   /** The locks of a store, or `undefined`; makes none. */
@@ -178,7 +179,8 @@ export interface Locks extends LockOperations {
   /**
    * Opens every store, making its schema first when `LockSchemaConfig.onStart` (or
    * `SCHEMA_ON_START`) says so, a memory store checked against the environment; `LockHost` calls
-   * it when the application gets ready.
+   * it when the application gets ready. A process that never starts its locks is checked at the
+   * first acquire of a memory store instead; either way each store is checked, and logged, once.
    * @throws {DeveloperError} `leyyo.lock.memory-refused` for a memory store outside `development`
    * and `test` without a reason.
    */
@@ -254,8 +256,13 @@ class LockSpaceImpl implements LockSpace {
     readonly name: string,
     readonly store: LockStore,
     readonly options: LockAttachOptions,
-    readonly isMemory: boolean,
+    /** Given to a memory store only: checks it against the environment, once. */
+    private readonly _checkMemory?: (space: LockSpaceImpl) => void,
   ) {}
+
+  get isMemory(): boolean {
+    return this._checkMemory !== undefined;
+  }
 
   get storeName(): string {
     return this.store.name;
@@ -310,6 +317,8 @@ class LockSpaceImpl implements LockSpace {
     attempt?: AcquireAttempt,
   ): Promise<Lease | undefined> {
     this._check(key);
+    // A process that never starts its locks has no start to fail at: the first acquire checks.
+    this._checkMemory?.(this);
     const leaseMs = this._timeOf(
       'leaseMs',
       options.leaseMs ?? settings.get(LockSettings).leaseMs,
@@ -660,6 +669,11 @@ class LocksImpl implements Locks {
   private readonly _spaces = new Map<string, LockSpaceImpl>();
   /** Set by `start`: a memory store made since is checked when it is made, and opened then. */
   private _isStarted = false;
+  /** The memory stores that passed the check: each is checked, and logged, once. */
+  private readonly _memoryChecked = new WeakSet<LockSpaceImpl>();
+  private readonly _ensureMemory = (space: LockSpaceImpl): void => {
+    this._checkMemory(space);
+  };
 
   get isConfigured(): boolean {
     return this._spaces.has(LOCK_DEFAULT_NAME);
@@ -780,7 +794,12 @@ class LocksImpl implements Locks {
         fix: `Attach it at start, e.g. LockRecords.create('${name}').configure({ store: 'main' }).attach() of @leyyo/lock-records.`,
       });
     }
-    return this._add(name, memoryLockStore(), {}, true);
+    // The memory `main` made by its first lock: checked before it is kept, so a refused one fails
+    // the call that made it and holds nothing.
+    const space = new LockSpaceImpl(name, memoryLockStore(), {}, this._ensureMemory);
+    this._checkMemory(space);
+    this._spaces.set(name, space);
+    return space;
   }
 
   /** The store that gave the lease. */
@@ -823,18 +842,29 @@ class LocksImpl implements Locks {
         },
       );
     }
-    const space = new LockSpaceImpl(name, store, options, isMemory);
+    const space = new LockSpaceImpl(
+      name,
+      store,
+      options,
+      isMemory ? this._ensureMemory : undefined,
+    );
     if (this._isStarted && isMemory) {
-      // Made after the start (a memory `main` made by its first lock): checked here, so a refused
-      // one fails the call that made it and is never kept.
+      // A memory store attached after the start: checked here, so a refused one fails the call
+      // that attached it and is never kept.
       this._checkMemory(space);
     }
     this._spaces.set(name, space);
     return space;
   }
 
-  /** A warning in `development` and `test`, a reason everywhere else. */
+  /**
+   * A warning in `development` and `test`, a reason everywhere else. Each store is checked, and
+   * logged, once, whichever comes first: the start or its first acquire.
+   */
   private _checkMemory(space: LockSpaceImpl): void {
+    if (this._memoryChecked.has(space)) {
+      return;
+    }
     const environment = deployment.environment;
     if (environment === 'development' || environment === 'test') {
       developerWarnings.warn('leyyo.lock.memory', `The locks of ${space.name} are held in memory`, {
@@ -842,10 +872,19 @@ class LocksImpl implements Locks {
         hint: 'A memory store holds the locks of one process: pods never exclude each other; outside development and test it needs a reason.',
         fix: `Attach a store: LockRecords.create('${space.name}').configure({ store: 'main' }).attach() of @leyyo/lock-records, or LockCache.create('${space.name}').configure({ cache: 'main' }).attach() of @leyyo/lock-cache.`,
       });
+      this._memoryChecked.add(space);
       return;
     }
-    const reason = space.options.memory?.reason ?? config.get(LockMemoryConfig).reason;
-    if (reason === undefined || reason.trim() === '') {
+    if (!config.isLoaded) {
+      // A lock before the config stage: the variable cannot be read yet, so the check waits for
+      // the start or for the first acquire after it.
+      return;
+    }
+    // The option first, the variable second; an empty text of one never hides the other.
+    const reason = [space.options.memory?.reason, config.get(LockMemoryConfig).reason].find(
+      (i) => typeof i === 'string' && i.trim() !== '',
+    );
+    if (reason === undefined) {
       throw new DeveloperError(
         'leyyo.lock.memory-refused',
         `The locks of ${space.name} would be held in memory in ${environment}`,
@@ -860,8 +899,14 @@ class LocksImpl implements Locks {
     developerWarnings.warn(
       'leyyo.lock.memory.exception',
       `The locks of ${space.name} are held in memory in ${environment}`,
-      { locks: space.name, environment, reason },
+      {
+        locks: space.name,
+        environment,
+        reason,
+        hint: 'The reason is taken as given and cannot be checked. A memory store holds the locks of one process, so two pods take the same key at once.',
+      },
     );
+    this._memoryChecked.add(space);
   }
 
   private _stores(): LockStore[] {

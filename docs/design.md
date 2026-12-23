@@ -34,7 +34,15 @@ or the connection itself (`g:prv.6.3`); this repository is no data source area (
 apply), so it has no driver config classes of its own. `locks` keeps the stores by name: its own
 calls use `main`, `locks.get(name)` another; a lease remembers its store. Without an attached
 `main` the first lock makes a memory one, with a developer warning in `development` and `test`,
-refused elsewhere without a reason (`LOCK_MEMORY_REASON`), as the outbox does. The memory store
+refused elsewhere without a reason (`LOCK_MEMORY_REASON`), as the outbox does. The check runs at
+the start (`LockHost`, `locks.start`); a process that never starts its locks has no start to fail
+at, so there the first acquire on a memory store checks it, and a memory `main` is checked when a
+call makes it (the user, 2026-12-23): refused, the call fails, nothing is held and a `main` it
+would have made is not kept; allowed, the line `leyyo.lock.memory.exception` is logged then (now
+with a `hint`). Each store is checked and logged once, whichever path comes first; a later acquire
+costs one lookup. An acquire before the config stage is not checked yet (the variable cannot be
+read there); the start or the next acquire is. An empty option no longer hides the variable
+(before, `memory: { reason: '' }` was refused although `LOCK_MEMORY_REASON` was set). The memory store
 lives in `@leyyo/lock` for that; `@leyyo/lock-testing` keeps the fake clock and the suite.
 `locks.use`, `recordsLockStore` and `cacheLockStore` of the public API are gone (no deprecation
 before the first npm release).

@@ -1,7 +1,15 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterEach, describe, onTestFinished, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { logger, ServiceUnavailableError, settings, testResets, timeLimits } from '@leyyo/core';
+import {
+  logger,
+  ServiceUnavailableError,
+  settings,
+  testResets,
+  timeLimits,
+  config,
+  developerWarnings,
+} from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import {
   type Lease,
@@ -725,6 +733,68 @@ describe('stores by name', () => {
     const lifecycle = testTool.lifecycle([LockHost]);
     await lifecycle.start();
     await lifecycle.stop();
+  });
+
+  test('[lock-t76] an empty reason of the option never hides the variable: the memory store runs and is logged once with the reason of the variable', async () => {
+    vi.stubEnv('DEPLOY_ENV', 'production');
+    config.load({ sources: [testTool.source({ LOCK_MEMORY_REASON: 'a preview deploy' })] });
+    onTestFinished(() => {
+      config.$testReset();
+    });
+    const warned = vi.spyOn(developerWarnings, 'warn');
+    onTestFinished(() => {
+      warned.mockRestore();
+    });
+    locks.attachMemory('main', { memory: { reason: ' ' } });
+    const lifecycle = testTool.lifecycle([LockHost]);
+    await lifecycle.start();
+    await lifecycle.stop();
+    assert.deepEqual(
+      warned.mock.calls
+        .filter((c) => c[0] === 'leyyo.lock.memory.exception')
+        .map((c) => c[2]?.['reason']),
+      ['a preview deploy'],
+    );
+  });
+
+  test('[lock-t77] in a process that never starts its locks the first acquire of a memory store is checked: refused without a reason and nothing held, logged once with one', async () => {
+    vi.stubEnv('DEPLOY_ENV', 'production');
+    const warned = vi.spyOn(developerWarnings, 'warn');
+    onTestFinished(() => {
+      warned.mockRestore();
+      config.$testReset();
+    });
+    const logged = (): (Record<string, unknown> | undefined)[] =>
+      warned.mock.calls.filter((c) => c[0] === 'leyyo.lock.memory.exception').map((c) => c[2]);
+    const refused = testMatch.error({ code: 'leyyo.lock.memory-refused' });
+    const early = locks.attachMemory('early');
+    // Before the config stage the variable cannot be read: nothing is decided yet.
+    await early.release(await early.acquire('a'));
+    config.load({ sources: [testTool.source({})] });
+    await assert.rejects(early.acquire('a'), refused);
+    // An attached memory store, and the main a lock would make.
+    const bare = locks.attachMemory('bare');
+    await assert.rejects(bare.acquire('a'), refused);
+    await assert.rejects(bare.tryAcquire('a'), refused);
+    await assert.rejects(
+      bare.withLock('a', () => Promise.resolve()),
+      refused,
+    );
+    await assert.rejects(locks.acquire('a'), refused);
+    assert.equal(locks.find(), undefined, 'a refused main is not kept');
+    assert.deepEqual(logged(), []);
+
+    const stated = locks.attachMemory('stated', { memory: { reason: 'one pod' } });
+    const lease = await stated.acquire('a');
+    assert.equal(await stated.tryAcquire('a'), undefined, 'the key is held');
+    await stated.release(lease);
+    await stated.withLock('a', () => Promise.resolve());
+    const one = logged();
+    assert.deepEqual(
+      one.map((i) => [i?.['locks'], i?.['reason']]),
+      [['stated', 'one pod']],
+    );
+    assert.match(String(one[0]?.['hint']), /taken as given and cannot be checked/);
   });
 
   test('[lock-t67] a memory main made by a lock after the start in production fails that lock', async () => {

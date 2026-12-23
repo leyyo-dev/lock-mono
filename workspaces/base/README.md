@@ -127,7 +127,8 @@ default): `LockRecords.create(name?).configure({ store, collection?, clockRefres
 
 Without an attached `main`, the first lock makes a memory one (`locks.attachMemory()` does it by
 hand): in `development` and `test` with the developer warning `leyyo.lock.memory`; elsewhere it is
-refused (`leyyo.lock.memory-refused`, at the start, or at the lock that made it after the start)
+refused (`leyyo.lock.memory-refused`: at the start, or, in a process that never starts its locks,
+at the first acquire on it or the call that made it; each store is checked and logged once)
 unless a reason is given, `locks.attachMemory('main', { memory: { reason } })` or
 `LOCK_MEMORY_REASON`, since every pod would hold its own locks. A taken name is
 `leyyo.lock.name-taken`, another name never attached `leyyo.lock.unknown`, a name that is not
