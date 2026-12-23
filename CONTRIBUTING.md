@@ -30,6 +30,11 @@ typed by hand: `@Fqn(FQN)`, `@ErrorDef(FQN, { ... })` and `@Config(FQN, ...)` ad
   `SQL_MYSQL_*`, `DOCUMENT_MONGODB_*`, `DOCUMENT_COUCHBASE_*`, `CACHE_REDIS_URL`, `CACHE_IOREDIS_URL`;
   the `ly-*` containers of leyyo/docker-compose).
 - Test runs are quiet: test workers write nothing to stdout (`vitest.setup.ts`).
+- A run against the real servers is recorded in `docs/real-runs.json`: every suite gated on a
+  server's keys says what it runs against (`vitestKit.useRealRun(...)` of `@leyyo/test/vitest`,
+  first in its `describe`). Record with a full run, the server keys set and `LEYYO_REAL_RUNS=1`
+  (`LEYYO_REAL_RUNS=1 npm test`), never with a filter (`-t`, one file): the line counts the tests
+  that ran. Without the switch nothing is written.
 
 ## Before committing
 
