@@ -356,4 +356,26 @@ describe('the records lock store', () => {
       config.$testSet(LockSchemaConfig, {});
     }
   });
+
+  test('[lock-t108] shouldCreateCollections makes the collection at open where the start does not, as SchedulerRecords does', async () => {
+    const entity = MemoryRecordStore.create('lock-create').strictSchema(true).attach();
+    await entity.connect();
+    config.$testSet(LockSchemaConfig, { onStart: false });
+    try {
+      const closed = recordsLockStore({ store: 'lock-create' });
+      assert.equal(
+        await testTool.rejectionCodeOf(closed.open()),
+        'leyyo.record.missing-collection',
+      );
+      LockRecords.create('create')
+        .configure({ store: 'lock-create', shouldCreateCollections: true })
+        .attach();
+      assert.equal(
+        await locks.get('create').withLock('job:1', () => Promise.resolve('ran')),
+        'ran',
+      );
+    } finally {
+      config.$testSet(LockSchemaConfig, {});
+    }
+  });
 });

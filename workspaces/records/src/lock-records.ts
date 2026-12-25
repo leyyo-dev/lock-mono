@@ -22,7 +22,8 @@ export class LockRecords {
   }
 
   /**
-   * Names the record store, the collection and the clock refresh.
+   * Names the record store, the collection, the clock refresh and whether `open` makes the
+   * collection.
    * @throws {DeveloperError} `leyyo.lock.records.configured` when called twice.
    */
   configure(options: LockRecordsOptions): this {
@@ -58,13 +59,14 @@ export class LockRecords {
         },
       );
     }
-    const { store, collection, clockRefreshMs } = options;
+    const { store, collection, clockRefreshMs, shouldCreateCollections } = options;
     return locks.attach(
       this._name,
       recordsLockStore({
         store,
         ...(collection === undefined ? {} : { collection }),
         ...(clockRefreshMs === undefined ? {} : { clockRefreshMs }),
+        ...(shouldCreateCollections === undefined ? {} : { shouldCreateCollections }),
       }),
     );
   }

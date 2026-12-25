@@ -124,7 +124,7 @@ Developer errors: `leyyo.lock.invalid-key` (a key is 1 to 191 characters),
 ## Stores by name
 
 The application attaches each store with the setup of its package, under a name (`main` by
-default): `LockRecords.create(name?).configure({ store, collection?, clockRefreshMs? }).attach()` of
+default): `LockRecords.create(name?).configure({ store, collection?, clockRefreshMs?, shouldCreateCollections? }).attach()` of
 `@leyyo/lock-records`, `LockCache.create(name?).configure({ cache }).attach()` of
 `@leyyo/lock-cache`, or `locks.attach(name, store)` for a store of its own. `locks.acquire`,
 `tryAcquire` and `withLock` use `main`; `locks.get('audit')` gives the locks of another store, and

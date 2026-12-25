@@ -74,6 +74,8 @@ that never attached one does not. At the start (`LockHost`, when the application
 - **In staging and production** `open()` checks that the collection exists and stops the start
   with the developer error `leyyo.record.missing-collection` until the schema step has
   run, instead of failing at the first `acquire`.
+- **`shouldCreateCollections: true`** makes the collection at `open` in every environment, the same
+  option as of `SchedulerRecords`; give it to both when a service makes its own tables (lock-t108).
 
 `store.applySchema()` makes it at once, for a script of your own.
 
@@ -131,10 +133,11 @@ stays after a release, so the next fence is above every fence the key had.
 
 ## Options
 
-| Option           | Default | What                                                                                  |
-| ---------------- | ------- | ------------------------------------------------------------------------------------- |
-| `store`          | `main`  | the record store the leases live in, by name; the store's `name` is `records:{store}` |
-| `clockRefreshMs` | `10000` | how long the offset to the store's clock is used; `0` reads it every time             |
+| Option                    | Default | What                                                                                  |
+| ------------------------- | ------- | ------------------------------------------------------------------------------------- |
+| `store`                   | `main`  | the record store the leases live in, by name; the store's `name` is `records:{store}` |
+| `clockRefreshMs`          | `10000` | how long the offset to the store's clock is used; `0` reads it every time             |
+| `shouldCreateCollections` | `false` | creates the collection at `open` in every environment                                 |
 
 Developer errors are those of `@leyyo/record`:
 `leyyo.record.store.not-found`, `leyyo.record.store.no-capability`,

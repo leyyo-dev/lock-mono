@@ -44,6 +44,14 @@ export interface RecordsLockStoreOptions {
    * (`clockRefreshMs` of the collection); 10 s by default, `0` reads the store's clock every time.
    */
   readonly clockRefreshMs?: number;
+  /**
+   * Creates the collection at `open` unless it exists (`applySchema`), in every environment;
+   * `false` by default: the schema step `records.lock.{store}` of `@leyyo/core` makes it
+   * (`leyyo run core.schema`), and in development and test the start does. The same option as of
+   * `SchedulerRecords`. Pods that open together may all create it; one that another pod made
+   * meanwhile counts as made.
+   */
+  readonly shouldCreateCollections?: boolean;
 }
 
 /**
@@ -96,12 +104,14 @@ class RecordsLockStoreImpl implements RecordsLockStore {
   readonly name: string;
   readonly records: RecordCollection<LockLeaseBody>;
   private readonly _clockRefreshMs: number;
+  private readonly _shouldCreateCollections: boolean;
   private _reading: ClockReading | undefined;
 
   constructor(options: RecordsLockStoreOptions) {
     const store = options.store;
     this.name = `records:${store}`;
     this._clockRefreshMs = options.clockRefreshMs ?? CLOCK_REFRESH_MS;
+    this._shouldCreateCollections = options.shouldCreateCollections ?? false;
     this.records = RecordCollection.define<LockLeaseBody>({
       namespace: LOCK_RECORDS_NAMESPACE,
       name: options.collection ?? LOCK_RECORDS_NAME,
@@ -117,7 +127,8 @@ class RecordsLockStoreImpl implements RecordsLockStore {
 
   /**
    * Finds the record store and checks that it has a clock: the collection has no TTL or claims,
-   * so the record layer would not ask for it on its own. `start()` of the collection makes it where
+   * so the record layer would not ask for it on its own. With `shouldCreateCollections` it creates
+   * the collection first. `start()` of the collection makes it where
    * `LOCK_SCHEMA_ON_START`, else `SCHEMA_ON_START` (`schemaSteps.isOnStart` of `@leyyo/core`), says
    * so (development and test) and checks that it exists, so in staging and production the start
    * stops until `leyyo run core.schema` made it.
@@ -125,6 +136,10 @@ class RecordsLockStoreImpl implements RecordsLockStore {
    * `leyyo.record.store.not-found`, `leyyo.record.store.no-capability`.
    */
   async open(): Promise<void> {
+    // The schema first: the start checks that the collection exists.
+    if (this._shouldCreateCollections) {
+      await this.applySchema();
+    }
     await this.records.start();
     this.records.store.need('clock');
   }

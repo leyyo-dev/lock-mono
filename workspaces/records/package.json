@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/lock-records",
-  "version": "0.1.14",
+  "version": "0.1.15",
   "description": "The store of Leyyo locks on the system records of @leyyo/record: a lease per key in one collection of any record store, taken by revision, measured by the store's clock",
   "keywords": [
     "leyyo",

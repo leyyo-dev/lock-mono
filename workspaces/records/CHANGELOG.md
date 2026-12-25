@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.15 (2026-12-26)
+
+LockRecords: shouldCreateCollections, as of SchedulerRecords (lock-107)
+
 ## 0.1.14 (2026-12-25)
 
 lock: a lost lock is told and never freed for another holder; record locks outside the caller's transaction
