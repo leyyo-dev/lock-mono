@@ -6,6 +6,7 @@
   "leyyo.lock.LockSchemaConfig": "2.0.0",
   "leyyo.lock.LockSchemaConfig.onStart": "2.0.0",
   "leyyo.lock.LockSettings": "2.0.0",
+  "leyyo.lock.LockSettings.acquireTimeoutMs": "2.0.0",
   "leyyo.lock.LockSettings.leaseMs": "2.0.0",
   "leyyo.lock.LockSettings.retryMs": "2.0.0"
 }

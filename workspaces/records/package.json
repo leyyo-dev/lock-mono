@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/lock-records",
-  "version": "0.1.13",
+  "version": "0.1.14",
   "description": "The store of Leyyo locks on the system records of @leyyo/record: a lease per key in one collection of any record store, taken by revision, measured by the store's clock",
   "keywords": [
     "leyyo",
@@ -59,7 +59,7 @@
   "peerDependencies": {
     "@leyyo/core": "^2.0.185",
     "@leyyo/lock": "^2.0.4",
-    "@leyyo/record": "^0.1.1"
+    "@leyyo/record": "^0.1.27"
   },
   "devDependencies": {
     "@leyyo/core": "^2.0.185",
@@ -68,14 +68,14 @@
     "@leyyo/document-mongodb": "^2.0.17",
     "@leyyo/lock": "*",
     "@leyyo/lock-testing": "*",
-    "@leyyo/record": "^0.1.1",
+    "@leyyo/record": "^0.1.27",
     "@leyyo/record-couchbase": "^0.1.0",
     "@leyyo/record-mongodb": "^0.1.0",
-    "@leyyo/record-mssql": "^0.1.0",
-    "@leyyo/record-mysql": "^0.1.0",
-    "@leyyo/record-oracle": "^0.1.0",
-    "@leyyo/record-postgres": "^0.1.0",
-    "@leyyo/sql": "^2.0.33",
+    "@leyyo/record-mssql": "^0.1.11",
+    "@leyyo/record-mysql": "^0.1.15",
+    "@leyyo/record-oracle": "^0.1.10",
+    "@leyyo/record-postgres": "^0.1.13",
+    "@leyyo/sql": "^2.0.58",
     "@leyyo/sql-mssql": "^2.0.22",
     "@leyyo/sql-mysql": "^2.0.20",
     "@leyyo/sql-oracle": "^2.0.24",

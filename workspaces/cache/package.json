@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/lock-cache",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "The Redis store of Leyyo locks: SET NX PX on a Redis connection of @leyyo/cache, renewed and released by fence with a script",
   "keywords": [
     "leyyo",

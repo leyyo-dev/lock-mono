@@ -1,4 +1,5 @@
-import { config } from '@leyyo/core';
+import { randomUUID } from 'node:crypto';
+import { config, logger } from '@leyyo/core';
 import {
   RecordCollection,
   RecordConflictError,
@@ -21,6 +22,11 @@ export interface LockLeaseBody extends StoreValue {
    * once released.
    */
   readonly heldUntil: number;
+  /**
+   * Which acquire took it, until the first renewal or the release: an acquire that got no answer
+   * finds its own lock by it. A record of a version before it has none.
+   */
+  readonly token?: string;
 }
 
 /** Options of the store on the records; `LockRecords.configure` takes them. */
@@ -57,27 +63,55 @@ export interface RecordsLockStore extends LockStore {
   applySchema(): Promise<void>;
 }
 
+/** The default of `clockRefreshMs`: 10 seconds, as of the record layer. */
+const CLOCK_REFRESH_MS = 10_000;
+
+/**
+ * How far the wall clock may move from the monotonic one before the store's clock is read again,
+ * in milliseconds: more is a step of the clock or a suspended machine.
+ */
+const CLOCK_STEP_MS = 500;
+
+/** The store's clock as read once, with both clocks of this process halfway through the call. */
+interface ClockReading {
+  readonly storeMs: number;
+  readonly wallMs: number;
+  readonly monotonicMs: number;
+}
+
+/** The waits between the tries to take back an acquire that got no answer: 250 ms up to 2 s. */
+const TAKE_BACK_WAITS = { firstMs: 250, mostMs: 2_000 } as const;
+
+const log = logger.named('leyyo.lock.RecordsLockStore');
+
 /** How often a change that lost a race (a moved revision) reads the key again. */
 const TRIES = 3;
 
 /**
  * Every change is a write at the revision read, so of many writers one wins; every time is the
- * store's (`now()` of the collection), never the pod's.
+ * store's, never the pod's: between two reads of it the monotonic clock counts on, so a step of
+ * the pod's wall clock never ends or extends a lease.
  */
 class RecordsLockStoreImpl implements RecordsLockStore {
   readonly name: string;
   readonly records: RecordCollection<LockLeaseBody>;
+  private readonly _clockRefreshMs: number;
+  private _reading: ClockReading | undefined;
 
   constructor(options: RecordsLockStoreOptions) {
     const store = options.store;
     this.name = `records:${store}`;
+    this._clockRefreshMs = options.clockRefreshMs ?? CLOCK_REFRESH_MS;
     this.records = RecordCollection.define<LockLeaseBody>({
       namespace: LOCK_RECORDS_NAMESPACE,
       name: options.collection ?? LOCK_RECORDS_NAME,
       store,
+      // Other pods must see a lease at once, and a rollback of the caller must not free it.
+      shouldJoinTransaction: false,
       // LOCK_SCHEMA_ON_START, else SCHEMA_ON_START, decides whether the start makes it.
       schemaOnStart: () => config.get(LockSchemaConfig).onStart,
-      ...(options.clockRefreshMs === undefined ? {} : { clockRefreshMs: options.clockRefreshMs }),
+      // The offset is kept here, on the monotonic clock; the collection's follows the wall clock.
+      clockRefreshMs: 0,
     });
   }
 
@@ -104,31 +138,47 @@ class RecordsLockStoreImpl implements RecordsLockStore {
   }
 
   async acquire(key: string, leaseMs: number): Promise<number | undefined> {
-    for (let attempt = 0; attempt < TRIES; attempt++) {
-      const now = await this.records.now();
-      let found = await this.records.get(key);
-      if (found === undefined) {
-        const done = await this.records.insertIfAbsent(key, { fence: 1, heldUntil: now + leaseMs });
-        if (done.isInserted) {
-          return 1;
+    const token = randomUUID();
+    // The revision of the last write sent; `undefined` for the insert of a new key.
+    let sent: { readonly revision: string | undefined } | undefined;
+    try {
+      for (let attempt = 0; attempt < TRIES; attempt++) {
+        const now = await this._now();
+        const heldUntil = now + leaseMs;
+        let found = await this.records.get(key);
+        if (found === undefined) {
+          sent = { revision: undefined };
+          const done = await this.records.insertIfAbsent(key, { fence: 1, heldUntil, token });
+          if (done.isInserted) {
+            return 1;
+          }
+          found = done.record;
         }
-        found = done.record;
+        if (found.value.heldUntil > now) {
+          // Its own token: the driver sent the write again after the first one was committed.
+          return found.value.token === token ? found.value.fence : undefined;
+        }
+        // Free or ended: taken at the revision read, so of two pods that read it one writes.
+        const fence = found.value.fence + 1;
+        sent = { revision: found.revision };
+        if (await this._write(found, { fence, heldUntil, token })) {
+          return fence;
+        }
       }
-      if (found.value.heldUntil > now) {
-        return undefined;
+      // The last conflict may be its own write, committed and sent again by the driver.
+      const last = await this.records.get(key);
+      return last?.value.token === token ? last.value.fence : undefined;
+    } catch (e) {
+      if (sent !== undefined) {
+        void this._takeBack(key, token, sent.revision, leaseMs);
       }
-      // Free or ended: taken at the revision read, so of two pods that read it one writes.
-      const fence = found.value.fence + 1;
-      if (await this._write(found, { fence, heldUntil: now + leaseMs })) {
-        return fence;
-      }
+      throw e;
     }
-    return undefined;
   }
 
   async renew(key: string, fence: number, leaseMs: number): Promise<boolean> {
     for (let attempt = 0; attempt < TRIES; attempt++) {
-      const now = await this.records.now();
+      const now = await this._now();
       const found = await this.records.get(key);
       if (found?.value.fence !== fence || found.value.heldUntil <= now) {
         return false;
@@ -158,9 +208,96 @@ class RecordsLockStoreImpl implements RecordsLockStore {
   }
 
   async holder(key: string): Promise<number | undefined> {
-    const now = await this.records.now();
+    const now = await this._now();
     const found = await this.records.get(key);
     return found !== undefined && found.value.heldUntil > now ? found.value.fence : undefined;
+  }
+
+  /** The store's clock: read at most `clockRefreshMs` ago, else read now. */
+  private async _now(): Promise<number> {
+    const last = this._reading;
+    if (last !== undefined) {
+      const passed = performance.now() - last.monotonicMs;
+      const isStepped = Math.abs(Date.now() - last.wallMs - passed) > CLOCK_STEP_MS;
+      if (passed < this._clockRefreshMs && !isStepped) {
+        return last.storeMs + Math.floor(passed);
+      }
+    }
+    const sentAt = performance.now();
+    const storeMs = await this.records.now();
+    const answeredAt = performance.now();
+    const halfMs = (answeredAt - sentAt) / 2;
+    this._reading = {
+      storeMs,
+      wallMs: Date.now() - halfMs,
+      monotonicMs: answeredAt - halfMs,
+    };
+    return storeMs;
+  }
+
+  /**
+   * Frees the lock an acquire may have taken when its write failed: nobody holds it. Tried until
+   * it is settled or the lease is over, which counts from before the write by the store's clock.
+   */
+  private async _takeBack(
+    key: string,
+    token: string,
+    revision: string | undefined,
+    leaseMs: number,
+  ): Promise<void> {
+    const until = performance.now() + leaseMs;
+    let failure: unknown;
+    let waitMs: number = TAKE_BACK_WAITS.firstMs;
+    for (;;) {
+      // A try never opens a store that was closed.
+      if (this.records.store.isConnected) {
+        try {
+          if (await this._settle(key, token, revision)) {
+            return;
+          }
+        } catch (e) {
+          failure = e;
+        }
+      }
+      if (performance.now() + waitMs >= until) {
+        log.warn(
+          'a lock whose acquire got no answer could not be freed; its lease ends it',
+          failure,
+          {
+            key,
+          },
+        );
+        return;
+      }
+      const pauseMs = waitMs;
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, pauseMs).unref();
+      });
+      waitMs = Math.min(waitMs * 2, TAKE_BACK_WAITS.mostMs);
+    }
+  }
+
+  /**
+   * Frees the key while the token holds it. A write not seen yet may still commit, so its place is
+   * taken: the key it would insert is there, the revision it was sent at moved on.
+   * @returns `false` when another writer was faster and the key is to be read again.
+   */
+  private async _settle(
+    key: string,
+    token: string,
+    revision: string | undefined,
+  ): Promise<boolean> {
+    const found = await this.records.get(key);
+    if (found === undefined) {
+      return (
+        revision !== undefined ||
+        (await this.records.insertIfAbsent(key, { fence: 1, heldUntil: 0 })).isInserted
+      );
+    }
+    if (found.value.token === token) {
+      return this._write(found, { fence: found.value.fence, heldUntil: 0 });
+    }
+    return found.revision !== revision || this._write(found, found.value);
   }
 
   /** Writes the key at the revision read: `false` when another writer moved it on or removed it. */

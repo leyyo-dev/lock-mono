@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.8 (2026-12-25)
+
+lock: a lost lock is told and never freed for another holder; record locks outside the caller's transaction
+
 ## 2.0.7 (2026-12-24)
 
 a store attached after the start is opened as it is attached (record-39)

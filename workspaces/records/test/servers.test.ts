@@ -1,4 +1,5 @@
-import { afterAll, beforeAll, describe } from 'vitest';
+import { afterAll, beforeAll, describe, test } from 'vitest';
+import { strict as assert } from 'node:assert';
 import { config } from '@leyyo/core';
 import { testTool } from '@leyyo/core/testing';
 import { DocumentCouchbase } from '@leyyo/document-couchbase';
@@ -25,9 +26,14 @@ import { vitestKit } from '@leyyo/test/vitest';
 // and removes it at the end; each test starts on an emptied collection.
 const SERVER_MS = 240_000;
 
+/** The databases with transactions a record store joins. */
+const SQL_SERVERS = ['postgres', 'mysql', 'mssql', 'oracle'];
+
 /** The record store of a run and how to remove its place. */
 interface ServerTarget {
   readonly store: RecordStore;
+  /** The SQL database under the store; none on a document database. */
+  readonly database?: { transaction(work: () => Promise<void>): Promise<void> };
   readonly dispose: () => Promise<void>;
 }
 
@@ -82,6 +88,27 @@ function serverSuite(name: string, create: (place: string) => Promise<ServerTarg
     await empty(store);
     return { store };
   });
+
+  test.runIf(SQL_SERVERS.includes(name))(
+    `[lock-t106] records on ${name}: a rollback of the caller's transaction keeps the lock taken in it`,
+    async () => {
+      const database = target?.database;
+      assert.ok(database !== undefined);
+      const store = recordsLockStore({ store: target?.store.name ?? '' });
+      await store.open();
+      await empty(store);
+      const undone = new Error('the caller rolls back');
+      const rejection = await testTool.rejectionOf(
+        database.transaction(async () => {
+          assert.equal(await store.acquire('a', 60_000), 1);
+          throw undone;
+        }),
+      );
+      assert.equal(rejection, undone);
+      assert.equal(await store.holder('a'), 1);
+      assert.equal(await store.acquire('a', 60_000), undefined);
+    },
+  );
 }
 
 describe.skipIf(testTool.envOf('SQL_POSTGRES')['host'] === undefined)(
@@ -101,6 +128,7 @@ describe.skipIf(testTool.envOf('SQL_POSTGRES')['host'] === undefined)(
       await store.connect();
       return {
         store,
+        database,
         dispose: async () => {
           await database.execute(`DROP SCHEMA IF EXISTS ${place} CASCADE`);
           await database.close();
@@ -128,6 +156,7 @@ describe.skipIf(testTool.envOf('SQL_MYSQL')['host'] === undefined)(
       await store.connect();
       return {
         store,
+        database,
         dispose: async () => {
           await database.execute(`DROP DATABASE IF EXISTS ${place}`);
           await database.close();
@@ -158,6 +187,7 @@ describe.skipIf(testTool.envOf('SQL_MSSQL')['host'] === undefined)(
       await store.connect();
       return {
         store,
+        database,
         dispose: async () => {
           const { rows } = await database.execute<{ name: string }>(
             `SELECT name FROM sys.tables WHERE schema_id = SCHEMA_ID('${place}')`,
@@ -193,6 +223,7 @@ describe.skipIf(testTool.envOf('SQL_ORACLE')['host'] === undefined)(
       await store.connect();
       return {
         store,
+        database,
         dispose: async () => {
           await database.execute(`DROP USER "${place}" CASCADE`);
           await database.close();

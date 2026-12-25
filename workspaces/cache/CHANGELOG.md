@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.9 (2026-12-25)
+
+lock: a lost lock is told and never freed for another holder; record locks outside the caller's transaction
+
 ## 0.1.8 (2026-12-23)
 
 tests: real-run records in the remaining suites, a describe per server, targets that name the sandbox (site-33)

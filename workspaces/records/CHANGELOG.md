@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.14 (2026-12-25)
+
+lock: a lost lock is told and never freed for another holder; record locks outside the caller's transaction
+
 ## 0.1.13 (2026-12-23)
 
 tests: suites against real servers record their run with vitestKit.useRealRun (site-33)

@@ -77,13 +77,17 @@ extends ConflictError` (409) when the lease ended or another holder took the key
 - A positive `waitMs` includes the store open and claim. A store that does not confirm within
   it yields `ServiceUnavailableError`, and the abandoned attempt never hands out a lease: a fence
   its store call still returns is freed. A confirmed contention timeout remains `LockHeldError`.
+- Without a wait the one try is bounded by `LockSettings.acquireTimeoutMs` (10 s), its late fence
+  freed the same way. The Redis store bounds each script itself (2 s), since a script goes to the
+  driver's client past the limits of `@leyyo/cache`.
 - **Release.** The local signal aborts and renewal stops as soon as release begins. The
   store then frees only the given fence. Release of a lost lock throws, because work under its
   lease may have overlapped the next holder's work. Release confirmation is bounded by the lease
   duration. `withLock` preserves the work's own error. It validates renewal options before acquire.
 - **Keys.** 1 to 191 characters: within the key column of every record store (MySQL's is
   `VARCHAR(250)` of utf8mb4) and of every index.
-- **Settings and config.** `LockSettings.leaseMs` (30 s) and `retryMs` (100 ms), changeable while
+- **Settings and config.** `LockSettings.leaseMs` (30 s), `retryMs` (100 ms) and
+  `acquireTimeoutMs` (10 s), changeable while
   the application runs; `LOCK_SCHEMA_ON_START` (on-demand config) for the schema at start, as
   `DELAYED_SCHEMA_ON_START`.
 - **Lifecycle.** `LockHost` opens the store at ready (its schema first where the config says so)
@@ -133,8 +137,8 @@ at submission, even when another renewal extends the lease during the read.
 Built on 2026-12-02 (common-mono todo entity-681, the first user of the record layer after
 caller-idempotency). `LockRecords.configure({ store, collection?, clockRefreshMs? })` defines
 `RecordCollection.define({ namespace: 'lock', name: collection ?? 'leases', store })`, written
-`leyyo_lock_leases` by default: one record per key, its body `{ fence, heldUntil }` in epoch milliseconds by
-the store's clock, `heldUntil: 0` once released. No TTL and no index: a record stays after a
+`leyyo_lock_leases` by default: one record per key, its body `{ fence, heldUntil, token? }` in epoch
+milliseconds by the store's clock, `heldUntil: 0` once released. No TTL and no index: a record stays after a
 release so the fence of its key only rises, and every call reads one key.
 
 - **acquire**: `get`, then `insertIfAbsent` with fence 1 when the key was never taken; a record
@@ -145,6 +149,13 @@ release so the fence of its key only rises, and every call reads one key.
   lease has not ended. **release**: `update` to `heldUntil: 0` while the fence matches, also after
   the lease ended when nobody took the key; a second release of the same fence answers `true`
   (the old SQL store's answer). **holder**: the fence while `heldUntil` is after `now()`.
+- **An acquire whose write failed** (2026-12-25) may hold the key with no holder. It carries a
+  `token`, and `_settle` reads the record again: with that token it is freed at its revision, never
+  by the fence alone. Without it the write may still commit (a statement the client gave up on), so
+  its place is taken: a new key is inserted as released, a record at the revision the write was sent
+  at is written unchanged, which moves the revision. The tries end with the lease: `heldUntil` was
+  counted before the write, so unlike on Redis a late write never gets a new lease. A renewal and a
+  release drop the token.
 - **Clock.** `open()` calls `need('clock')` of the record store, since a collection without a TTL
   or claims is not checked for it by the layer. The clock per adapter:
 
@@ -160,17 +171,45 @@ release so the fence of its key only rises, and every call reads one key.
   version stayed unchanged on the watching pod's monotonic clock, so a dead holder's key waited up
   to two leases. On the records a key is free once its lease passed by the store's clock.
 
-- **Clock offset.** `now()` reads the store's clock at most every `clockRefreshMs` (10 s) and
-  adds the offset to `Date.now()` in between. A step of the pod's wall clock inside that window
-  shifts its `now()` until the next read; the fence still refuses the stale holder's writes, and
-  `clockRefreshMs: 0` reads the store's clock on every call.
+- **Clock offset.** The store reads the record store's clock at most every `clockRefreshMs` (10 s)
+  and counts on from it with the process's monotonic clock (since 2026-12-25; before, the offset
+  was added to `Date.now()`, and a step of the wall clock inside the window shortened or stole
+  leases). When the wall clock and the monotonic one drift apart by more than 500 ms (a step, a
+  suspended machine) the store's clock is read again at once. The collection's own offset is off
+  (`clockRefreshMs: 0` on it). `clockRefreshMs: 0` reads the store's clock on every call.
 
 ## 6. The Redis store
 
 `SET NX PX` in a script, with a fence above the last fence of the key and above the server's
 `TIME` in microseconds (exact in a Lua double until the year 2255). Renew and release are scripts
-that check the fence. The lock key and the fence key share a hash tag, so a cluster keeps them in
-one slot; the fence key lives a day.
+that check the fence. The lock key, the fence key and the token key share a hash tag, so a cluster
+keeps them in one slot (a key that begins with `}` is encoded, or the tag would be empty); the fence key lives a day, the token key as long as the first lease.
+
+An acquire whose answer never came may hold the lock, and its fence is not known. So each acquire
+sends a token of its own, kept with the fence (`lock:{<key>}:token`): the store takes such an
+acquire back by its token, and an acquire the client resends after a reconnect (ioredis does) finds
+its own lock. An error Redis answered, or a script that was never sent, took nothing.
+
+The lease starts when Redis runs the acquire, which after an outage may be long after it was sent.
+So while Redis is away the take-back has no end of its own: it goes on until Redis answered it once
+or the connection is closed (`TakeBacks`). Each is tried at once, outside the loop, so one on a
+healthy shard never waits for those of a dead one. Those that failed share one loop per store, 16
+tries per wait (250 ms up to 2 s); one that fails again goes to the end, so entries queued behind
+those of a dead shard wait for their turn. At most 64 first tries run at once; more go to the loop.
+Error replies (no permission) say that Redis is there, so a lease after the first of a row of them
+the tries end; a try without any answer starts that over. At most 10,000 are
+kept; dropping the oldest is logged once per outage (2026-12-25).
+
+An answered take-back is final only because it marks the acquire (`…:taken-back:<token>`, 10
+minutes), and an acquire that finds its mark takes nothing. A single ioredis connection sends what it
+kept in order, but `Cluster` does not: when a node is lost, each command is sent again after
+100 ms and a refresh of the slots to a random node, and a `MOVED` takes one longer than another. In
+a probe with a failover (three stand-in nodes, 60 acquires) the take-back ran first for about two
+thirds of them, and those locks stayed for a whole lease (2026-12-25). The mark also covers a client
+that `CacheRedis` replaced and whose old socket Redis reads late. An error reply of one node may end
+the tries while the acquire is still kept for another (at most 16 tries of the client, seconds): its
+lock then ends with its lease. The script frees first and marks after, as a full Redis
+(`noeviction`) refuses a `SET` unless the script freed something before it.
 
 A Redis of the cache runs without disk (`g:cas.1.3`): a restart loses every lock. That is safe for
 a lock, unlike for data: the key is only freed early, the next holder's fence counts the server's

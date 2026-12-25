@@ -52,7 +52,7 @@ export interface AcquireOptions {
   readonly leaseMs?: number;
   /**
    * Total time to wait for an acquisition, including store calls, in milliseconds.
-   * The default of 0 tries once without adding an acquisition deadline.
+   * The default of 0 tries once, for at most `LockSettings.acquireTimeoutMs` (10 s).
    */
   readonly waitMs?: number;
 }
@@ -87,12 +87,17 @@ export interface LockOperations {
   /**
    * Takes the lock of `key`, waiting up to `waitMs` for it to come free.
    * @throws {LockHeldError} when another holder kept it for the whole wait.
-   * @throws {ServiceUnavailableError} when the store does not answer within a positive wait.
+   * @throws {ServiceUnavailableError} when the store does not answer within the wait, or within
+   * `LockSettings.acquireTimeoutMs` without one.
    * @throws {DeveloperError} `leyyo.lock.invalid-key`, `leyyo.lock.invalid-time`,
    * `leyyo.lock.memory-refused`.
    */
   acquire(key: string, options?: AcquireOptions): Promise<Lease>;
-  /** Takes the lock of `key` once: the lease, or `undefined` when another holder has it. */
+  /**
+   * Takes the lock of `key` once: the lease, or `undefined` when another holder has it.
+   * @throws {ServiceUnavailableError} when the store does not answer within
+   * `LockSettings.acquireTimeoutMs`.
+   */
   tryAcquire(key: string, options?: Omit<AcquireOptions, 'waitMs'>): Promise<Lease | undefined>;
   /**
    * Holds the lock `leaseMs` longer (the lease's own by default), counted from now.
@@ -252,7 +257,7 @@ class LeaseImpl implements Lease {
   }
 }
 
-/** One try of an acquire with a wait; abandoned once the wait ran out before the store answered. */
+/** One try of an acquire; abandoned once its time ran out before the store answered. */
 interface AcquireAttempt {
   isAbandoned: boolean;
 }
@@ -280,32 +285,37 @@ class LockSpaceImpl implements LockSpace {
 
   async acquire(key: string, options: AcquireOptions = {}): Promise<Lease> {
     const waitMs = this._timeOf('waitMs', options.waitMs ?? 0, 0);
-    const until = waitMs === 0 ? undefined : performance.now() + Math.min(waitMs, MAX_TIMER_MS);
+    if (waitMs === 0) {
+      const lease = await this.tryAcquire(key, options);
+      if (lease === undefined) {
+        throw new LockHeldError({ key, waitMs });
+      }
+      return lease;
+    }
+    const until = performance.now() + Math.min(waitMs, MAX_TIMER_MS);
     // Once the store answered "held" in this acquire, a retry that runs out of the wait is a held
     // key, not an unavailable store: every store call answered, the last one only had less time.
     let isHeld = false;
     for (;;) {
       const attempt: AcquireAttempt = { isAbandoned: false };
-      const acquiring = this._tryAcquire(key, options, until, attempt);
-      if (until !== undefined) {
-        const remaining = Math.max(1, Math.ceil(until - performance.now()));
-        if (await timeLimits.outlasts(acquiring, remaining)) {
-          this._abandon(acquiring, attempt);
-          if (isHeld) {
-            throw new LockHeldError({ key, waitMs });
-          }
-          throw new ServiceUnavailableError('The lock store did not confirm acquisition in time', {
-            key,
-            waitMs,
-          });
+      const acquiring = this._tryAcquire(key, options, attempt, until);
+      const remaining = Math.max(1, Math.ceil(until - performance.now()));
+      if (await timeLimits.outlasts(acquiring, remaining)) {
+        this._abandon(acquiring, attempt);
+        if (isHeld) {
+          throw new LockHeldError({ key, waitMs });
         }
+        throw new ServiceUnavailableError('The lock store did not confirm acquisition in time', {
+          key,
+          waitMs,
+        });
       }
       const lease = await acquiring;
       if (lease !== undefined) {
         return lease;
       }
       isHeld = true;
-      const left = until === undefined ? 0 : until - performance.now();
+      const left = until - performance.now();
       if (left <= 0) {
         throw new LockHeldError({ key, waitMs });
       }
@@ -313,18 +323,32 @@ class LockSpaceImpl implements LockSpace {
     }
   }
 
-  tryAcquire(
+  async tryAcquire(
     key: string,
     options: Omit<AcquireOptions, 'waitMs'> = {},
   ): Promise<Lease | undefined> {
-    return this._tryAcquire(key, options);
+    const timeoutMs = this._timeOf(
+      'acquireTimeoutMs',
+      settings.get(LockSettings).acquireTimeoutMs,
+      1,
+    );
+    const attempt: AcquireAttempt = { isAbandoned: false };
+    const acquiring = this._tryAcquire(key, options, attempt);
+    if (await timeLimits.outlasts(acquiring, Math.min(timeoutMs, MAX_TIMER_MS))) {
+      this._abandon(acquiring, attempt);
+      throw new ServiceUnavailableError('The lock store did not confirm acquisition in time', {
+        key,
+        timeoutMs,
+      });
+    }
+    return acquiring;
   }
 
   private async _tryAcquire(
     key: string,
     options: Omit<AcquireOptions, 'waitMs'>,
+    attempt: AcquireAttempt,
     deadline?: number,
-    attempt?: AcquireAttempt,
   ): Promise<Lease | undefined> {
     this._check(key);
     // A process that never starts its locks has no start to fail at: the first acquire checks.
@@ -335,7 +359,7 @@ class LockSpaceImpl implements LockSpace {
       1,
     );
     const expired = (): boolean =>
-      attempt?.isAbandoned === true || (deadline !== undefined && performance.now() >= deadline);
+      attempt.isAbandoned || (deadline !== undefined && performance.now() >= deadline);
     if (expired()) {
       return undefined;
     }
@@ -555,7 +579,7 @@ class LockSpaceImpl implements LockSpace {
   }
 
   /**
-   * Called when an acquire with a wait ran out of time while its store call was still pending: the
+   * Called when an acquire ran out of time while its store call was still pending: the
    * attempt hands out no lease any more, and a lease it settled with anyway is freed at once.
    */
   private _abandon(acquiring: Promise<Lease | undefined>, attempt: AcquireAttempt): void {

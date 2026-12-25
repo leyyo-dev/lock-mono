@@ -1,9 +1,9 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { afterEach, beforeAll, beforeEach, describe, test } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, onTestFinished, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { config, SchemaConfig } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
-import { recordStores, type RecordStore } from '@leyyo/record';
+import { RecordConflictError, recordStores, type RecordStore } from '@leyyo/record';
 import { MemoryRecordStore } from '@leyyo/record/testing';
 import { LockSchemaConfig, locks } from '@leyyo/lock';
 import { lockStoreSuite } from '@leyyo/lock-testing/suite';
@@ -73,6 +73,18 @@ describe('on the memory record store', () => {
   lockStoreSuite('records on memory, real clock', async () => ({ store: await memoryStore() }), {
     leaseMs: 150,
   });
+
+  test('[lock-t107] every change of a lock runs outside the transaction of the caller', async () => {
+    const entity = await memoryRecordStore();
+    const store = recordsLockStore({ store: entity.name });
+    await store.open();
+    const outside = vi.spyOn(entity, 'outsideTransaction');
+    assert.equal(await store.acquire('a', 60_000), 1);
+    assert.ok(outside.mock.calls.length > 0);
+    outside.mockClear();
+    assert.equal(await store.release('a', 1), true);
+    assert.ok(outside.mock.calls.length > 0);
+  });
 });
 
 describe('the records lock store', () => {
@@ -87,7 +99,8 @@ describe('the records lock store', () => {
     assert.equal(store.records.table, 'leyyo_lock_leases');
     assert.equal(await store.acquire('invoice:42', 1000), 1);
     const held = await store.records.collection.get('invoice:42');
-    assert.deepEqual(held?.value, { fence: 1, heldUntil: clock.now() + 1000 });
+    testMatch.like(held?.value, { fence: 1, heldUntil: clock.now() + 1000 });
+    assert.match(String(held?.value['token']), /^[0-9a-f-]{36}$/);
     assert.equal(await store.release('invoice:42', 1), true);
     const released = await store.records.collection.get('invoice:42');
     assert.deepEqual(released?.value, { fence: 1, heldUntil: 0 });
@@ -107,6 +120,139 @@ describe('the records lock store', () => {
     assert.equal(await store.holder('a'), undefined);
     assert.equal(await store.renew('a', 1, 20), false);
     assert.equal(await store.acquire('a', 20), 2);
+  });
+
+  test("[lock-t85] a step of the pod's wall clock neither shortens nor steals a lease", async () => {
+    const clock = fakeClock();
+    const entity = await memoryRecordStore(clock.now);
+    const pod = recordsLockStore({ store: entity.name });
+    await pod.applySchema();
+    await pod.open();
+    const other = recordsLockStore({ store: entity.name, clockRefreshMs: 0 });
+    // The offset to the store's clock is read and kept.
+    assert.equal(await pod.holder('warm'), undefined);
+    const wallNow = Date.now.bind(Date);
+    let stepMs = -25_000;
+    const wall = vi.spyOn(Date, 'now').mockImplementation(() => wallNow() + stepMs);
+    onTestFinished(() => {
+      wall.mockRestore();
+    });
+    // Back: the lease still ends 30 s from now by the store's clock.
+    assert.equal(await pod.acquire('a', 30_000), 1);
+    clock.advance(20_000);
+    assert.equal(await other.holder('a'), 1);
+    assert.equal(await other.acquire('a', 30_000), undefined);
+    // Forward: another's live lease is not taken.
+    assert.equal(await other.acquire('b', 30_000), 1);
+    stepMs = 60_000;
+    assert.equal(await pod.acquire('b', 30_000), undefined);
+  });
+
+  /** Makes the next write of `method` commit and lose its answer. */
+  function loseAnswer(store: RecordsLockStore, method: 'insertIfAbsent' | 'update'): void {
+    const { records } = store;
+    if (method === 'update') {
+      const update = records.update.bind(records);
+      vi.spyOn(records, 'update').mockImplementationOnce(async (...args) => {
+        await update(...args);
+        throw new TypeError('connection lost after the commit');
+      });
+      return;
+    }
+    const insert = records.insertIfAbsent.bind(records);
+    vi.spyOn(records, 'insertIfAbsent').mockImplementationOnce(async (...args) => {
+      await insert(...args);
+      throw new TypeError('connection lost after the commit');
+    });
+  }
+
+  test('[lock-t93] an acquire that was written but got no answer is freed, on a new key and on a used one', async () => {
+    const store = await memoryStore();
+    assert.equal(await store.acquire('used', 60_000), 1);
+    assert.equal(await store.release('used', 1), true);
+    for (const [method, key, next] of [
+      ['insertIfAbsent', 'new', 2],
+      ['update', 'used', 3],
+    ] as const) {
+      loseAnswer(store, method);
+      await assert.rejects(store.acquire(key, 60_000), /after the commit/);
+      await testTool.until(async () => (await store.holder(key)) === undefined);
+      assert.equal(await store.acquire(key, 60_000), next);
+      // Taking the lost one back never frees the holder after it.
+      await testTool.settle(400);
+      assert.equal(await store.holder(key), next);
+    }
+  });
+
+  test('[lock-t94] a write that commits only after the acquire failed takes no lock either', async () => {
+    const store = await memoryStore();
+    assert.equal(await store.acquire('used', 60_000), 1);
+    assert.equal(await store.release('used', 1), true);
+    const { records } = store;
+    const update = records.update.bind(records);
+    const insert = records.insertIfAbsent.bind(records);
+    const late: (() => Promise<unknown>)[] = [];
+    vi.spyOn(records, 'update').mockImplementationOnce((...args) => {
+      late.push(() => update(...args));
+      return Promise.reject(new TypeError('timed out'));
+    });
+    vi.spyOn(records, 'insertIfAbsent').mockImplementationOnce((...args) => {
+      late.push(() => insert(...args));
+      return Promise.reject(new TypeError('timed out'));
+    });
+    await assert.rejects(store.acquire('used', 60_000), /timed out/);
+    await assert.rejects(store.acquire('new', 60_000), /timed out/);
+    await testTool.settle(100);
+    for (const write of late) {
+      await write().catch(() => undefined);
+    }
+    assert.equal(await store.holder('used'), undefined);
+    assert.equal(await store.holder('new'), undefined);
+  });
+
+  test('[lock-t96] a last try whose write is told as a conflict but was committed gives its fence', async () => {
+    const store = await memoryStore();
+    assert.equal(await store.acquire('a', 60_000), 1);
+    assert.equal(await store.release('a', 1), true);
+    const { records } = store;
+    const update = records.update.bind(records);
+    let writes = 0;
+    const spy = vi.spyOn(records, 'update').mockImplementation(async (key, value, revision) => {
+      writes++;
+      if (writes < 3) {
+        // Another writer moved the record on.
+        const now = await records.get(key);
+        await update(key, now?.value ?? value, now?.revision ?? '');
+      } else {
+        // Ours commits; the driver sends it again and that one conflicts.
+        await update(key, value, revision);
+      }
+      throw new RecordConflictError({ key });
+    });
+    const fence = await store.acquire('a', 60_000);
+    spy.mockRestore();
+    assert.equal(fence, 2);
+    assert.equal(await store.holder('a'), 2);
+  });
+
+  test('[lock-t95] records of pods before the token work both ways', async () => {
+    const store = await memoryStore();
+    const heldUntil = Date.now() + 60_000;
+    // An old pod took it: its record has no token.
+    await store.records.insertIfAbsent('a', { fence: 4, heldUntil });
+    assert.equal(await store.acquire('a', 60_000), undefined);
+    assert.equal(await store.release('a', 4), true);
+    assert.equal(await store.acquire('a', 60_000), 5);
+    // An old pod renews with the two fields it knows, at the revision it read.
+    const found = await store.records.get('a');
+    await store.records.update('a', { fence: 5, heldUntil }, found?.revision ?? '');
+    assert.equal(await store.renew('a', 5, 60_000), true);
+    // A lost answer over the released record of an old pod is taken back too.
+    await store.records.insertIfAbsent('b', { fence: 7, heldUntil: 0 });
+    loseAnswer(store, 'update');
+    await assert.rejects(store.acquire('b', 60_000), /after the commit/);
+    await testTool.until(async () => (await store.holder('b')) === undefined);
+    assert.equal(await store.acquire('b', 60_000), 9);
   });
 
   test('[lock-t42] a release answers true again for its own fence, and frees an ended lease nobody took', async () => {

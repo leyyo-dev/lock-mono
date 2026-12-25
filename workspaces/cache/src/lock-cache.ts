@@ -9,6 +9,11 @@ export interface LockCacheOptions {
    * a DI token or the connection itself (`prv.6.3`).
    */
   readonly cache: CacheRef;
+  /**
+   * How long one script of a lock may take, in milliseconds, before the call fails with
+   * `CacheTimeoutError`; 2 seconds by default, `0` sets no limit.
+   */
+  readonly commandTimeoutMs?: number;
 }
 
 /**
@@ -62,6 +67,6 @@ export class LockCache {
         },
       );
     }
-    return locks.attach(this._name, cacheLockStore(options.cache));
+    return locks.attach(this._name, cacheLockStore(options.cache, options.commandTimeoutMs));
   }
 }

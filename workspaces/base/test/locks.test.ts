@@ -17,6 +17,7 @@ import {
   LockHost,
   LockLostError,
   locks,
+  LockSettings,
   type LockStore,
   memoryLockStore,
 } from '@leyyo/lock';
@@ -161,6 +162,42 @@ describe('acquire', () => {
         acquire.mock.settledResults[0]?.type === 'fulfilled' &&
         (await store.holder('a')) === undefined,
     );
+    assert.equal((await locks.tryAcquire('a'))?.fence, 2);
+  });
+
+  test('[lock-t84] a store that never answers ends tryAcquire, acquire and withLock without a wait, and a late lock is freed', async () => {
+    const { store } = attach();
+    settings.$testSet(LockSettings, { acquireTimeoutMs: 40 });
+    const gate = Promise.withResolvers<undefined>();
+    onTestFinished(() => {
+      gate.resolve(undefined);
+    });
+    const acquireFence = store.acquire.bind(store);
+    vi.spyOn(store, 'acquire').mockImplementation(async (...args) => {
+      await gate.promise;
+      return acquireFence(...args);
+    });
+    let ran = 0;
+    const outcomes = await Promise.all(
+      [
+        locks.tryAcquire('a'),
+        locks.acquire('b'),
+        locks.withLock('c', () => Promise.resolve(ran++)),
+      ].map((call) =>
+        Promise.race([call.catch((e: unknown) => e), sleep(1000).then(() => 'hangs')]),
+      ),
+    );
+    for (const outcome of outcomes) {
+      assert.ok(outcome instanceof ServiceUnavailableError, String(outcome));
+    }
+    assert.equal(ran, 0);
+    gate.resolve(undefined);
+    await testTool.until(async () => {
+      const holders = await Promise.all(['a', 'b', 'c'].map((key) => store.holder(key)));
+      return holders.every((holder) => holder === undefined);
+    });
+    // The store took each key once (fence 1) before the freed attempts.
+    vi.restoreAllMocks();
     assert.equal((await locks.tryAcquire('a'))?.fence, 2);
   });
 
