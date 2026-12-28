@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/lock-cache",
-  "version": "0.1.10",
+  "version": "0.1.11",
   "description": "The Redis store of Leyyo locks: SET NX PX on a Redis connection of @leyyo/cache, renewed and released by fence with a script",
   "keywords": [
     "leyyo",
@@ -41,7 +41,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "build": "rimraf dist && tsc -p tsconfig.build.json && node -e \"const fs=require('node:fs');fs.existsSync('src/assets')&&fs.cpSync('src/assets','dist/assets',{recursive:true})\" && leyyo-build manifest",
+    "build": "leyyo build",
     "test": "vitest run",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
@@ -58,14 +58,14 @@
   },
   "peerDependencies": {
     "@leyyo/cache": "^2.0.34",
-    "@leyyo/core": "^2.0.317",
+    "@leyyo/core": "^2.0.321",
     "@leyyo/lock": "^2.0.4"
   },
   "devDependencies": {
     "@leyyo/cache": "^2.0.34",
     "@leyyo/cache-ioredis": "^2.0.25",
     "@leyyo/cache-redis": "^2.0.23",
-    "@leyyo/core": "^2.0.317",
+    "@leyyo/core": "^2.0.321",
     "@leyyo/lock": "*",
     "@leyyo/lock-testing": "*",
     "@leyyo/test": "^2.0.32"
