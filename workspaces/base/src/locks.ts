@@ -20,6 +20,7 @@ import { LockLostError } from './lock-lost.error.ts';
 import { LockSettings } from './lock.settings.ts';
 import { memoryLockStore } from './memory-store.ts';
 import type { LockClock, LockStore } from './store.ts';
+import { FQN } from './leyyo/namespace.ts';
 
 /** The name of the lock store `locks` uses, and `locks.get()` answers without a name. */
 export const LOCK_DEFAULT_NAME = 'main';
@@ -211,7 +212,7 @@ const MAX_TIMER_MS = 2_147_483_647;
 /** The longest key; it fits a primary key of every SQL store (MySQL's utf8mb4 index limit). */
 const MAX_KEY_LENGTH = 191;
 
-const log = logger.named('leyyo.lock.Locks');
+const log = logger.named(FQN.of('Locks'));
 
 /** A lease and what this process knows of it. */
 class LeaseImpl implements Lease {

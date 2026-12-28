@@ -1,5 +1,5 @@
 import { Config, Field } from '@leyyo/core';
-import { FQN } from '../namespace.ts';
+import { FQN } from '../leyyo/namespace.ts';
 
 /** Whether the table or collection of locks is made when the application starts (`LOCK_SCHEMA_*`). */
 @Config(FQN, { prefix: 'LOCK_SCHEMA', onDemand: true })

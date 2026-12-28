@@ -7,6 +7,7 @@ import {
   type SystemRecord,
 } from '@leyyo/record';
 import { LockSchemaConfig, type LockStore } from '@leyyo/lock';
+import { FQN } from './leyyo/namespace.ts';
 
 /** The namespace of the collection: the table is `{prefix}lock_{collection}`, `lock_leases` by default. */
 export const LOCK_RECORDS_NAMESPACE = 'lock';
@@ -90,7 +91,7 @@ interface ClockReading {
 /** The waits between the tries to take back an acquire that got no answer: 250 ms up to 2 s. */
 const TAKE_BACK_WAITS = { firstMs: 250, mostMs: 2_000 } as const;
 
-const log = logger.named('leyyo.lock.RecordsLockStore');
+const log = logger.named(FQN.of('RecordsLockStore'));
 
 /** How often a change that lost a race (a moved revision) reads the key again. */
 const TRIES = 3;

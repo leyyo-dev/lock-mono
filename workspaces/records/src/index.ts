@@ -1,4 +1,4 @@
-import './guard.ts';
+import './leyyo/guard.ts';
 
 export { LockRecords, type LockRecordsOptions } from './lock-records.ts';
 export {

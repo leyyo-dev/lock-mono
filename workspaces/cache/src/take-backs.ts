@@ -1,6 +1,7 @@
 import { BaseError, DeveloperError, logger } from '@leyyo/core';
+import { FQN } from './leyyo/namespace.ts';
 
-const log = logger.named('leyyo.lock.CacheLockStore');
+const log = logger.named(FQN.of('CacheLockStore'));
 
 /** The waits between two rounds while Redis cannot be reached: 250 ms up to 2 s. */
 const WAITS = { firstMs: 250, mostMs: 2_000 } as const;

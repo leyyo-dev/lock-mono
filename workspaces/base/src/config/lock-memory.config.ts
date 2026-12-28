@@ -1,5 +1,5 @@
 import { Config, Field } from '@leyyo/core';
-import { FQN } from '../namespace.ts';
+import { FQN } from '../leyyo/namespace.ts';
 
 /** The exception that lets a memory lock store run outside `development` and `test` (`LOCK_MEMORY_*`). */
 @Config(FQN, { prefix: 'LOCK_MEMORY', onDemand: true })

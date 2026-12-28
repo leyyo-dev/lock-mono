@@ -1,4 +1,4 @@
-import './guard.ts';
+import './leyyo/guard.ts';
 
 export { LockMemoryConfig } from './config/lock-memory.config.ts';
 export { LockSchemaConfig } from './config/lock-schema.config.ts';
