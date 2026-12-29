@@ -219,9 +219,10 @@ when the server's clock goes back across a restart; such locks belong in the rec
 ## 7. Not done
 
 - Metrics (`lock_acquired_total` by result, hold time) and hooks: none yet.
-- The records store has run on the memory record store, PostgreSQL, MySQL, MongoDB and Couchbase;
-  SQL Server, Oracle, Cosmos DB, Firestore and DynamoDB give the same calls through their entity
-  adapters, not run here. SQLite has no entity adapter.
+- The records store's tests run the shared suite on the memory record store, PostgreSQL, MySQL,
+  SQL Server, Oracle, MongoDB and Couchbase (`workspaces/records/test/servers.test.ts`, each
+  server when its keys are set); Cosmos DB, Firestore, DynamoDB and SQLite give the same calls
+  through their record adapters, not run here.
 - Redis Cluster: mapped, not run.
 - A one-time migration from the old `lock_leases` table or collection: none; it existed only since
   the morning of the same day, unreleased beyond Verdaccio.
