@@ -18,6 +18,8 @@
 <!-- banner:end -->
 <!-- prettier-ignore-end -->
 
+_Infrastructure for leasing and renewing distributed locks._
+
 # @leyyo/lock-mono
 
 Locks of the Leyyo platform: a lease on a key with a fence token, renewed while long work runs, held in a store the application attaches
